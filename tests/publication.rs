@@ -107,7 +107,14 @@ fn an_open_turn_holds_a_reply_and_retry_keeps_its_result() {
     let first = f.publish("held", &sid, "thread-a", turn.revision, turn.epoch);
     assert_eq!(first["status"], "queued");
     f.room
-        .finish_turn(&sid, "turn", None, &Value::Null, Continuation::Standalone)
+        .finish_turn(
+            &sid,
+            "turn",
+            None,
+            &Value::Null,
+            Continuation::Standalone,
+            None,
+        )
         .unwrap();
     assert_eq!(
         f.publish("held", &sid, "thread-a", turn.revision, turn.epoch),
@@ -132,6 +139,7 @@ fn a_spoken_boundary_stales_old_context_but_accepts_fresh_context() {
             Some("New context"),
             &Value::Null,
             Continuation::Standalone,
+            None,
         )
         .unwrap();
     let stale = f.publish("stale", &sid, "thread-a", revision, 0);
@@ -167,6 +175,7 @@ fn typed_context_does_not_change_epoch_or_queued_replies() {
             "thread-a",
             &binding,
             "00000000-0000-4000-8000-000000000001",
+            None,
         )
         .unwrap();
     assert_eq!(typed["epoch"], 0);
@@ -194,6 +203,7 @@ fn focus_and_session_switches_cannot_rewrite_a_reply_epoch() {
             Some("Later"),
             &Value::Null,
             Continuation::Standalone,
+            None,
         )
         .unwrap();
     let stale = f.publish("stale", &first, "thread-a", revision, 0);

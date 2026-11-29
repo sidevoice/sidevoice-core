@@ -6,6 +6,7 @@ use tracing::info;
 use super::browsers::MAX_OPEN_TURNS;
 use super::error::RoomError;
 use super::turn_flow::Closed;
+use super::util::SpeakingStyle;
 use super::{Inner, Room};
 use crate::log_safe::{ClientId, IdHash};
 
@@ -30,6 +31,8 @@ pub struct VoiceTurn {
     pub(super) started_ms: u64,
     /// The rows of the replies it held too long and withdrew, so they are withdrawn once.
     pub(super) expired: std::collections::HashSet<String>,
+    /// How the person wants the agent to speak, said when the turn finished.
+    pub(super) speaking_style: Option<SpeakingStyle>,
 }
 
 /// Ids and sizes only: the title and the conversation id are the person's.
@@ -100,6 +103,7 @@ impl Room {
         text: Option<&str>,
         timings: &Value,
         continuation: Continuation,
+        speaking_style: Option<SpeakingStyle>,
     ) -> Result<Value, RoomError> {
         let (finished, closed) = self.inner.lock().expect("room lock").finish_spoken_turn(
             sid,
@@ -107,6 +111,7 @@ impl Room {
             text,
             timings,
             continuation,
+            speaking_style,
         )?;
         log_closed(turn_id, closed);
         Ok(finished)
@@ -219,6 +224,7 @@ impl Inner {
             cancelled: false,
             started_ms: super::util::millis(),
             expired: std::collections::HashSet::new(),
+            speaking_style: None,
         }))
     }
 
