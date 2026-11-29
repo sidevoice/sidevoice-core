@@ -631,10 +631,9 @@ mod tests {
     fn the_switch_is_read_at_every_write_and_off_deletes_the_file() {
         let _ring = testing::LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let directory = tempfile::tempdir().unwrap();
-        let data = directory.path();
-        #[cfg(unix)]
-        std::fs::set_permissions(data, std::os::unix::fs::PermissionsExt::from_mode(0o700))
-            .unwrap();
+        let data = directory.path().join("core");
+        Files::ensure_private_dir(&data).unwrap();
+        let data = data.as_path();
         let mirror = Mirror {
             data: data.to_path_buf(),
             file: data.join(MIRROR),
