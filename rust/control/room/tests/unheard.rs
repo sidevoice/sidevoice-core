@@ -930,10 +930,22 @@ fn receipts(received: &mut mpsc::Receiver<Value>) -> Vec<Value> {
         .collect()
 }
 
-/// A reply refused because the person is speaking: it writes no row and leaves an obligation.
-fn refused(room: &Room, sid: &str, uid: &str) {
-    let answer = reply(room, sid, "t", uid, "Refused.", revision(room, sid));
-    assert_eq!(answer["status"], "rejected");
+/// A reply published during the open turn and held past the hold time: it is withdrawn and leaves an obligation.
+fn hold_withdrawn(room: &Room, sid: &str, uid: &str) {
+    let answer = reply(room, sid, "t", uid, "Held.", revision(room, sid));
+    assert_eq!(answer["status"], "queued");
+    {
+        let mut inner = room.inner.lock().unwrap();
+        for turn in inner.browsers.get_mut(sid).unwrap().turns.iter_mut() {
+            turn.started_ms -= 31_000;
+        }
+        inner
+            .journal
+            .find_mut(&format!("{sid}:voice:{uid}"))
+            .unwrap()
+            .time -= 31_000;
+    }
+    room.inner.lock().unwrap().expire_holds();
 }
 
 fn due_now(room: &Room) {
@@ -1132,30 +1144,25 @@ fn words_for_a_closed_conversation_are_not_sent() {
 }
 
 #[test]
-fn a_reply_refused_when_the_last_call_ends_mid_turn_is_told_by_call_ended() {
+fn a_withdrawn_reply_when_the_last_call_ends_mid_turn_is_told_by_call_ended() {
     let (_directory, room, _, _) = room_on("t");
     let (sid, _received) = call(&room, "t");
     room.begin_at_focus(&sid, "turn").unwrap();
-    refused(&room, &sid, "r");
-    assert!(
-        !room.inner.lock().unwrap().has_unheard("t"),
-        "no row, no block"
-    );
+    hold_withdrawn(&room, &sid, "r");
     room.leave(&sid);
     ended_due(&room);
     let note = only(deliveries(&room, "note"));
     assert_eq!(note["notice"]["kind"], "call_ended");
-    assert!(note.get("unheard").is_none());
     assert!(deliveries(&room, "note").is_empty(), "told once");
 }
 
 #[test]
-fn a_reply_refused_when_a_call_ends_mid_turn_is_resent_through_the_other_call() {
+fn a_withdrawn_reply_when_a_call_ends_mid_turn_is_resent_through_the_other_call() {
     let (_directory, room, _, _) = room_on("t");
     let (phone, _a) = call(&room, "t");
     let (laptop, _b) = call(&room, "t");
     room.begin_at_focus(&phone, "turn").unwrap();
-    refused(&room, &phone, "r");
+    hold_withdrawn(&room, &phone, "r");
     room.leave(&phone);
     let note = only(deliveries(&room, "note"));
     assert_eq!(note["notice"]["kind"], "turn_empty");
@@ -1336,27 +1343,23 @@ fn a_silent_return_within_the_grace_still_sends_the_owed_note() {
     let (_directory, room, _, _) = room_on("t");
     let (sid, _a) = call(&room, "t");
     room.begin_at_focus(&sid, "turn").unwrap();
-    refused(&room, &sid, "r");
+    hold_withdrawn(&room, &sid, "r");
     room.leave(&sid);
     // The person is back inside the grace and says nothing.
     let (_back, _b) = call(&room, "t");
     due_now(&room);
     let note = only(deliveries(&room, "note"));
     assert_eq!(note["notice"]["kind"], "user_returned");
-    assert!(
-        note.get("unheard").is_none(),
-        "refused replies write no row"
-    );
     assert!(deliveries(&room, "note").is_empty(), "owed once, told once");
 }
 
 #[test]
-fn a_reply_refused_with_only_a_parked_call_left_is_not_resent() {
+fn a_withdrawn_reply_with_only_a_parked_call_left_is_not_resent() {
     let (_directory, room, _, _) = room_on("t");
     let (phone, _a) = call(&room, "t");
     let (laptop, _b) = call(&room, "t");
     room.begin_at_focus(&phone, "turn").unwrap();
-    refused(&room, &phone, "r");
+    hold_withdrawn(&room, &phone, "r");
     room.park(&laptop, true);
     room.leave(&phone);
     assert!(

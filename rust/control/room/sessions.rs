@@ -4,6 +4,7 @@ use tokio::sync::mpsc;
 
 use super::browsers::Browser;
 use super::error::RoomError;
+use super::turn_flow::Closed;
 use super::util::id;
 use super::Room;
 
@@ -67,26 +68,34 @@ impl Room {
             .get(sid)
             .map(|browser| browser.turns.iter().cloned().collect())
             .unwrap_or_default();
-        let mut refused: Vec<String> = Vec::new();
-        for turn in turns {
+        let mut owed: Vec<String> = Vec::new();
+        for turn in &turns {
             if let Some(thread) = turn.thread_id.as_deref() {
                 inner
                     .conversations
                     .finish(thread, sid, &turn.turn_id, turn.epoch);
                 // The call ended mid-turn: "said nothing" would be false, the words may still arrive late. A reply
-                // refused meanwhile is still owed: another call on the conversation plays a resend, or else the
+                // withdrawn meanwhile is still owed: another call on the conversation plays a resend, or else the
                 // call_ended note tells the agent.
-                if inner.unheard.finish_empty(thread, turn.epoch) {
+                let still_open: Vec<u64> = inner
+                    .browsers
+                    .iter()
+                    .filter(|(other, _)| other.as_str() != sid)
+                    .flat_map(|(_, browser)| browser.turns.iter())
+                    .filter(|other| other.thread_id.as_deref() == Some(thread))
+                    .map(|other| other.epoch)
+                    .collect();
+                if inner.unheard.finish_empty(thread, turn.epoch, &still_open) {
                     // Only a call that can hear it now plays the resend: a parked one cannot.
                     if inner.browsers.listener_on_besides(thread, sid).is_some() {
                         inner.queue_unheard_note(thread, sid, "turn_empty", None, None, false);
                     } else {
-                        refused.push(thread.to_owned());
+                        owed.push(thread.to_owned());
                     }
                 }
             }
         }
-        inner.note_call_ended(sid, &refused);
+        inner.note_call_ended(sid, &owed);
         inner.browsers.leave(sid);
         inner.interrupt_client(sid, "call_ended");
         if let Some(telemetry) = super::telemetry::shared() {
@@ -94,6 +103,10 @@ impl Room {
         }
         inner.utterances.forget_replays_of(sid);
         inner.latency.close(sid);
+        drop(inner);
+        for turn in &turns {
+            super::turns::log_closed(&turn.turn_id, Closed::of(turn, "call_ended"));
+        }
     }
     /// A call whose socket went keeps its seat, and nothing new is sent to it until its page is back.
     pub fn park(&self, sid: &str, parked: bool) {
