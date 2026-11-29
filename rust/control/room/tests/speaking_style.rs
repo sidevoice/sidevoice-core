@@ -64,6 +64,7 @@ fn typed_and_spoken(room: &Room, sid: &str, bid: &str) {
         OFFLINE,
         "late",
         None,
+        None,
         "t",
         bid,
         Some(SpeakingStyle::Normal),
