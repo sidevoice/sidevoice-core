@@ -1,4 +1,6 @@
 //! User input entering the journal: typed text, completed voice turns, and turns spoken offline.
+use std::time::Duration;
+
 use serde_json::{json, Value};
 use tracing::{info, info_span, warn};
 
@@ -6,8 +8,8 @@ use super::error::RoomError;
 use super::journal::{InputRef, Row};
 use super::latency::{latency_now_micros, LatencyEvent};
 use super::turns::{valid_turn_id, VoiceTurn};
-use super::util::valid_thread;
 use super::util::{id, millis, seconds};
+use super::util::{valid_thread, SpeakingStyle};
 use super::{Inner, Room};
 use crate::log_safe::ClientId;
 
@@ -18,6 +20,8 @@ const MAX_WAITING_INPUT: usize = 256;
 const MAX_WAITING_BYTES: usize = 1024 * 1024;
 /// The most age a page may claim for offline words: anything older is taken as this much.
 const MAX_AGE_MS: u64 = 24 * 60 * 60 * 1000;
+/// Offline words older than this are late. A fixed 60 s of its own, not the call's resume window.
+const LATE_AFTER: Duration = Duration::from_secs(60);
 
 fn rfc3339(ms: u64) -> String {
     chrono::DateTime::from_timestamp_millis(i64::try_from(ms).unwrap_or(i64::MAX))
@@ -42,6 +46,8 @@ struct InputDraft<'a> {
     time: Option<u64>,
     /// When the person said it (ms since the epoch), set only on a late transcript.
     said_at: Option<u64>,
+    /// How the person wants the agent to speak; none when the client said nothing valid.
+    speaking_style: Option<SpeakingStyle>,
 }
 
 impl Room {
@@ -52,10 +58,11 @@ impl Room {
         thread: &str,
         bid: &str,
         message_id: &str,
+        speaking_style: Option<SpeakingStyle>,
     ) -> Result<Value, RoomError> {
         let span = info_span!("input", kind = "text", session = %ClientId(sid), message_id = %ClientId(message_id));
         let _in_span = span.enter();
-        let result = self.send_text_locked(text, sid, thread, bid, message_id);
+        let result = self.send_text_locked(text, sid, thread, bid, message_id, speaking_style);
         log_queued(&result, text);
         result
     }
@@ -66,6 +73,7 @@ impl Room {
         thread: &str,
         bid: &str,
         message_id: &str,
+        speaking_style: Option<SpeakingStyle>,
     ) -> Result<Value, RoomError> {
         let row_id = format!("{sid}:user-text:{message_id}");
         let mut inner = self.inner.lock().expect("room lock");
@@ -105,6 +113,7 @@ impl Room {
             offline: None,
             time: None,
             said_at: None,
+            speaking_style,
         })
     }
     /// Commit a completed transcript to the same memory journal/outbox as typed input.
@@ -145,6 +154,7 @@ impl Room {
             None,
             &target.thread,
             &target.binding_id,
+            None,
         )
     }
 
@@ -160,10 +170,20 @@ impl Room {
         age_ms: Option<u64>,
         thread: &str,
         binding: &str,
+        speaking_style: Option<SpeakingStyle>,
     ) -> Result<Value, RoomError> {
         let span = info_span!("input", kind = "offline", session = %ClientId(sid), turn = %ClientId(turn_id));
         let _in_span = span.enter();
-        let result = self.offline_input_locked(sid, turn_id, text, time, age_ms, thread, binding);
+        let result = self.offline_input_locked(
+            sid,
+            turn_id,
+            text,
+            time,
+            age_ms,
+            thread,
+            binding,
+            speaking_style,
+        );
         log_queued(&result, text);
         result
     }
@@ -177,6 +197,7 @@ impl Room {
         age_ms: Option<u64>,
         thread: &str,
         binding: &str,
+        speaking_style: Option<SpeakingStyle>,
     ) -> Result<Value, RoomError> {
         if !valid_turn_id(turn_id) {
             return Err(RoomError::new(400, "room.request_invalid"));
@@ -205,6 +226,7 @@ impl Room {
                 Some(text),
                 &Value::Null,
                 super::Continuation::Standalone,
+                speaking_style,
             );
         }
         let row_id = turn_row(sid, turn_id);
@@ -250,15 +272,12 @@ impl Room {
         let revision = browser.next_revision();
         browser.turn_revision = revision;
         // The age is the device's own measure, so it does not depend on its clock: the time it was said is
-        // computed here from it. Words older than the resume window are late: they open no epoch and withdraw
+        // computed here from it. Words older than `LATE_AFTER` are late: they open no epoch and withdraw
         // nothing, as what they answer to has moved on.
         let now = millis();
         let age_ms = age_ms.map(|age| age.min(MAX_AGE_MS));
         let said_at = age_ms.map(|age| now.saturating_sub(age));
-        // Late is older than the call's resume window: the one configured value.
-        let late_after =
-            u64::try_from(super::util::configured_resume_window().as_millis()).unwrap_or(u64::MAX);
-        let late = age_ms.is_some_and(|age| age > late_after);
+        let late = age_ms.is_some_and(|age| u128::from(age) > LATE_AFTER.as_millis());
         let epoch = if late {
             inner.conversations.epoch(thread)
         } else {
@@ -282,6 +301,7 @@ impl Room {
             // A late message is dated by its arrival (as `arrival_time` says); when it was said is `said_at`.
             time: if late { None } else { said_at.or(time) },
             said_at: said_at.filter(|_| late),
+            speaking_style,
         })
     }
 }
@@ -408,6 +428,7 @@ impl Inner {
             offline: None,
             time: None,
             said_at: None,
+            speaking_style: turn.speaking_style,
         })
     }
     fn queue_input(&mut self, draft: InputDraft<'_>) -> Result<Value, RoomError> {
@@ -428,12 +449,16 @@ impl Inner {
             offline,
             time,
             said_at,
+            speaking_style,
         } = draft;
         let mut payload = json!({"thread_id":thread_id,"text":text,"message_id":message_id,"session_id":session_id,
             "history_id":row_id,"revision":revision,"epoch":epoch,"channel":"voice","binding_id":binding_id,"title":title});
         if let Some(said_at) = said_at {
             payload["late"] = json!(true);
             payload["said_at"] = json!(rfc3339(said_at));
+        }
+        if let Some(style) = speaking_style {
+            payload["speaking_style"] = json!(style.as_str());
         }
         // The person's next message, spoken or typed, carries the not-heard block, and no return note is sent after it.
         self.unheard.resolve_words(thread_id);

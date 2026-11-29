@@ -1,6 +1,6 @@
 //! Small helpers shared by every part of the room: clocks, identifiers, input checks and the
 //! default conversation title.
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -27,6 +27,27 @@ pub(super) fn id() -> String {
 pub(super) fn field<'a>(value: &'a Value, name: &str) -> &'a str {
     value.get(name).and_then(Value::as_str).unwrap_or("")
 }
+/// How the person wants the agent to speak.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SpeakingStyle {
+    Brief,
+    Normal,
+    Detailed,
+}
+impl SpeakingStyle {
+    /// A client's `speaking_style` when it is one of the closed set; anything else is no style (the connector defaults it).
+    pub fn parse(value: &Value) -> Option<Self> {
+        serde_json::from_value(value.clone()).ok()
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Brief => "brief",
+            Self::Normal => "normal",
+            Self::Detailed => "detailed",
+        }
+    }
+}
 pub(super) fn valid_thread(thread: &str) -> bool {
     !thread.is_empty()
         && thread.len() <= 200
@@ -41,20 +62,4 @@ pub(super) fn default_title(thread: &str, language: &str) -> String {
             .with_param("id", thread.chars().take(8).collect::<String>()),
         language,
     )
-}
-
-/// How long a call whose socket went stays parked for its page to come back.
-const RESUME_SECONDS: f64 = 60.0;
-/// `VOICE_RESUME_SECONDS` as the core reads it: unreadable or negative is the default. The call's resume window and
-/// the age after which offline words are late are this one value.
-pub fn resume_window(value: Option<&str>) -> Duration {
-    let seconds = value
-        .and_then(|value| value.trim().parse::<f64>().ok())
-        .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
-        .unwrap_or(RESUME_SECONDS);
-    Duration::from_secs_f64(seconds)
-}
-/// The configured resume window.
-pub fn configured_resume_window() -> Duration {
-    resume_window(std::env::var("VOICE_RESUME_SECONDS").ok().as_deref())
 }

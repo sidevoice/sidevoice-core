@@ -172,6 +172,9 @@ impl Inner {
                         message["late"] = payload["late"].clone();
                         message["said_at"] = payload["said_at"].clone();
                     }
+                    if let Some(style) = payload.get("speaking_style") {
+                        message["speaking_style"] = style.clone();
+                    }
                     if let Some(unheard) = payload.get("unheard") {
                         message["unheard"] = unheard.clone();
                     }

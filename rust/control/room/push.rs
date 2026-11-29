@@ -109,6 +109,9 @@ impl Room {
                 data["late"] = payload["late"].clone();
                 data["said_at"] = payload["said_at"].clone();
             }
+            if let Some(style) = payload.get("speaking_style") {
+                data["speaking_style"] = style.clone();
+            }
             if let Some(unheard) = payload.get("unheard") {
                 data["unheard"] = unheard.clone();
             }

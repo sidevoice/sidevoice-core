@@ -663,6 +663,7 @@ fn a_turn_with_words_withdraws_the_replies_sent_before_it_that_have_not_started(
         Some("Go on."),
         &Value::Null,
         Continuation::Standalone,
+        None,
     )
     .unwrap();
     // Only the one not started: the one playing is the call's to cut, and a replay the person asked for stays.
@@ -776,6 +777,7 @@ fn a_reply_the_call_cannot_be_told_to_drop_ends_unheard_in_the_room() {
         Some("Next."),
         &Value::Null,
         Continuation::Standalone,
+        None,
     )
     .unwrap();
     assert_eq!(
@@ -910,7 +912,7 @@ fn binding_of(room: &Room, sid: &str) -> String {
 
 fn offline(room: &Room, sid: &str, turn: &str, text: &str, age_ms: Option<u64>) -> Value {
     let binding = binding_of(room, sid);
-    room.offline_input_captured(sid, turn, text, None, age_ms, "t", &binding)
+    room.offline_input_captured(sid, turn, text, None, age_ms, "t", &binding, None)
         .unwrap()
 }
 
@@ -1040,6 +1042,23 @@ fn a_late_transcript_is_tagged_and_opens_no_epoch() {
 }
 
 #[test]
+fn late_is_a_fixed_sixty_seconds_whatever_the_resume_window_is() {
+    // The call's resume window (`VOICE_RESUME_SECONDS`) is not read by the room: with it at 15 minutes,
+    // words 10 minutes old are still late, and words 59 s old are not.
+    let (_directory, room, _, _) = room_on("t");
+    let (sid, _received) = call(&room, "t");
+    let epoch = room.inner.lock().unwrap().conversations.epoch("t");
+    offline(&room, &sid, "ten-minutes", "Said long ago", Some(600_000));
+    assert_eq!(room.inner.lock().unwrap().conversations.epoch("t"), epoch);
+    assert_eq!(only(deliveries(&room, "voice"))["late"], true);
+    offline(&room, &sid, "almost", "Just before", Some(59_000));
+    assert_eq!(
+        room.inner.lock().unwrap().conversations.epoch("t"),
+        epoch + 1
+    );
+}
+
+#[test]
 fn offline_words_inside_the_window_are_not_late_and_open_an_epoch() {
     let (_directory, room, _, _) = room_on("t");
     let (sid, _received) = call(&room, "t");
@@ -1098,6 +1117,7 @@ fn words_for_a_closed_conversation_are_not_sent() {
             Some(120_000),
             "t",
             &binding,
+            None,
         )
         .unwrap();
     assert_eq!(answer["accepted"], false);
@@ -1184,6 +1204,7 @@ fn a_turn_spanning_the_grace_that_ends_empty_sends_one_user_returned_with_no_new
         None,
         &json!({}),
         Continuation::Standalone,
+        None,
     )
     .unwrap();
     let note = only(deliveries(&room, "note"));
