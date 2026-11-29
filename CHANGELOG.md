@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.20.0](https://github.com/sidevoice/sidevoice-core/compare/v0.19.0...v0.20.0) (2026-11-29)
+
+
+### Features
+
+* **crash-reports:** report abnormal exits from the OS manager's crash status ([#261](https://github.com/sidevoice/sidevoice-core/issues/261)) ([d6078c3](https://github.com/sidevoice/sidevoice-core/commit/d6078c3547c4c8307b9357b070732435ae1219fe))
+* **logs:** serve the connector's log to paired devices ([#260](https://github.com/sidevoice/sidevoice-core/issues/260)) ([b591fe7](https://github.com/sidevoice/sidevoice-core/commit/b591fe75155467ddf0b73cc19052c89bb8c692a0))
+* **room:** hold a reply published during an open turn instead of refusing it ([#270](https://github.com/sidevoice/sidevoice-core/issues/270)) ([141736f](https://github.com/sidevoice/sidevoice-core/commit/141736f1d5d780740719845104d6b513c5ee63cb))
+* **room:** pass the person's speaking style to the agent ([#262](https://github.com/sidevoice/sidevoice-core/issues/262)) ([fa989d4](https://github.com/sidevoice/sidevoice-core/commit/fa989d4d6d924cd52858abb88bdf8d5c100a7306))
+* **server:** answer a distinct error when a device was removed ([#268](https://github.com/sidevoice/sidevoice-core/issues/268)) ([0fd3da2](https://github.com/sidevoice/sidevoice-core/commit/0fd3da22574709f80272e0741e0a652290e12f27))
+
+
+### Bug Fixes
+
+* **crash-reports:** send os.name with crash reports ([#258](https://github.com/sidevoice/sidevoice-core/issues/258)) ([3c70c6d](https://github.com/sidevoice/sidevoice-core/commit/3c70c6dfb588f3327c8548a3c25aed25e1bb9a15))
+* **room:** hold the unheard note while the person talks and deliver late words with their time ([#263](https://github.com/sidevoice/sidevoice-core/issues/263)) ([ad4e42a](https://github.com/sidevoice/sidevoice-core/commit/ad4e42ac9a48f88bf20cdb5ffd2100df62c52243))
+
 ## [0.19.0](https://github.com/sidevoice/sidevoice-core/compare/v0.18.0...v0.19.0) (2026-11-18)
 
 
