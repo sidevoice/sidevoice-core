@@ -18,7 +18,7 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use sidevoice_platform::exit::{self as platform_exit, launchd, Marker};
+use sidevoice_platform::exit::{self as platform_exit, launchd, Job, Marker};
 
 use super::record::{Abnormal, CrashRecord};
 use super::{settings, tail, Context};
@@ -41,13 +41,16 @@ pub(super) struct Pending {
     tail: Vec<String>,
 }
 
+/// The core's job, as its service manager knows it.
+const CORE: Job = Job {
+    label: "ai.sidevoice.core",
+    name: "sidevoice-core",
+};
+
 /// Where the core's exit file is: under `D`, the directory that holds the core's own (`D/core`, or whatever `--data-dir` names:
 /// its parent), as the connector's service layer writes it.
 pub fn exit_file_of(core_dir: &Path) -> Option<PathBuf> {
-    Some(platform_exit::exit_file(
-        core_dir.parent()?,
-        &platform_exit::CORE,
-    ))
+    Some(platform_exit::exit_file(core_dir.parent()?, &CORE))
 }
 
 /// Starts this run, which holds the data directory's lock: reads what the previous one left (its tail, before this run writes its
@@ -73,7 +76,7 @@ fn begin_with(context: &'static Context, mirror: bool) {
         let _ = std::thread::Builder::new()
             .name("crash-launchd".into())
             .spawn(move || {
-                let state = launchd::print(platform_exit::CORE.label)
+                let state = launchd::print(CORE.label)
                     .ok()
                     .map(|text| launchd::parse(&text));
                 if let Some(runs) = state.as_ref().and_then(|state| state.runs) {

@@ -182,7 +182,16 @@ pub fn take(path: &Path, since: u64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::exit::{CONNECTOR, CORE};
+    use crate::exit::Job;
+
+    const ONE: Job = Job {
+        label: "ai.example.one",
+        name: "example-one",
+    };
+    const TWO: Job = Job {
+        label: "ai.example.two",
+        name: "example-two",
+    };
 
     fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
         move |name| {
@@ -196,9 +205,9 @@ mod tests {
     #[test]
     fn an_exit_file_round_trips_once_and_only_for_the_run_it_ended() {
         let dir = tempfile::tempdir().unwrap();
-        let path = exit_file(dir.path(), &CORE);
-        assert!(path.ends_with("service/sidevoice-core.exit"));
-        assert_ne!(path, exit_file(dir.path(), &CONNECTOR));
+        let path = exit_file(dir.path(), &ONE);
+        assert!(path.ends_with("service/example-one.exit"));
+        assert_ne!(path, exit_file(dir.path(), &TWO));
         record(&path, "ntstatus.0xC0000005").unwrap();
         assert_eq!(
             take(&path, now() - 1).as_deref(),
@@ -215,7 +224,7 @@ mod tests {
     #[test]
     fn what_is_not_a_crash_type_is_never_written_or_read() {
         let dir = tempfile::tempdir().unwrap();
-        let path = exit_file(dir.path(), &CORE);
+        let path = exit_file(dir.path(), &ONE);
         for text in ["abort.signal.SIGKILL", "panic", "/home/ana/secret", ""] {
             assert!(record(&path, text).is_err(), "{text}");
         }
@@ -231,7 +240,7 @@ mod tests {
     #[test]
     fn the_systemd_hook_writes_only_a_crash() {
         let dir = tempfile::tempdir().unwrap();
-        let path = exit_file(dir.path(), &CONNECTOR);
+        let path = exit_file(dir.path(), &TWO);
         let clean = env(&[
             ("SERVICE_RESULT", "success"),
             ("EXIT_CODE", "exited"),
@@ -277,7 +286,7 @@ mod tests {
     #[test]
     fn an_exit_file_dated_at_the_end_of_time_does_not_overflow() {
         let dir = tempfile::tempdir().unwrap();
-        let path = exit_file(dir.path(), &CORE);
+        let path = exit_file(dir.path(), &ONE);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         for at in [u64::MAX, u64::MAX - 1] {
             std::fs::write(&path, format!(r#"{{"type":"abort.oom_kill","at":{at}}}"#)).unwrap();

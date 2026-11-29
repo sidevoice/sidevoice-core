@@ -35,14 +35,3 @@ pub struct Job {
     /// The unit and task name, and the exit file's stem.
     pub name: &'static str,
 }
-
-/// The core's job.
-pub const CORE: Job = Job {
-    label: "ai.sidevoice.core",
-    name: "sidevoice-core",
-};
-/// The connector's job.
-pub const CONNECTOR: Job = Job {
-    label: "ai.sidevoice.connector",
-    name: "sidevoice-connector",
-};
