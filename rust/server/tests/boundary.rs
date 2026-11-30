@@ -20,11 +20,12 @@ use crate::server::{router, AppState};
 use crate::storage::PrivateDir;
 
 const APP: &str = "tauri://localhost";
-const LOCAL_PATHS: [(&str, &str); 5] = [
+const LOCAL_PATHS: [(&str, &str); 6] = [
     ("GET", "/api/local/health"),
     ("POST", "/api/local/shutdown"),
     ("POST", "/api/device/local/pair"),
     ("DELETE", "/api/device/local"),
+    ("POST", "/api/device/local/pairing-code"),
     ("GET", "/api/connectors/v3"),
 ];
 
@@ -369,6 +370,32 @@ async fn the_app_pairs_with_no_code_and_unpairs_itself() {
         (status, answer),
         (StatusCode::OK, json!({"ok": true, "revoked": false}))
     );
+}
+
+#[tokio::test]
+async fn the_machines_own_app_can_issue_a_pairing_code() {
+    let node = Node::new();
+    let (status, _, body) = send(
+        &node.socket(),
+        "POST",
+        "/api/device/local/pairing-code",
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["code"].as_str().unwrap().starts_with("SV1."));
+    assert!(body["expires_in"].as_i64().unwrap() > 0);
+    let secret = body["payload"]["secret"].as_str().unwrap();
+    let (status, _, _) = send(
+        &node.tcp(),
+        "POST",
+        "/api/device/pair",
+        &[],
+        Some(json!({"secret": secret})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "the code pairs a device");
 }
 
 #[tokio::test]
