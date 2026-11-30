@@ -39,6 +39,7 @@ pub(super) fn local_routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/device/local/pair", post(pair_local))
         .route("/api/device/local", delete(unpair_local))
+        .route("/api/device/local/pairing-code", post(pairing_code_local))
 }
 
 async fn identity(State(state): State<Arc<AppState>>, headers: HeaderMap, uri: Uri) -> Handled {
@@ -253,6 +254,11 @@ async fn pair_local(
     let body =
         json!({"device_id": device_id, "token": token.expose_secret(), "node": state.node()});
     Ok(Json(body).into_response())
+}
+
+/// The machine's own app asks for a code to pair another device: the same payload the connector gets.
+async fn pairing_code_local(State(state): State<Arc<AppState>>) -> Json<Value> {
+    Json(state.issue_code())
 }
 
 #[instrument(skip_all)]
