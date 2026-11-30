@@ -555,11 +555,7 @@ async fn every_route_but_the_open_ones_needs_a_device_token() {
         None,
     )
     .await;
-    assert_eq!(
-        status,
-        StatusCode::MISDIRECTED_REQUEST,
-        "a foreign Host goes first"
-    );
+    assert_eq!(status, StatusCode::OK, "a device token carries any Host");
 }
 
 #[tokio::test]
@@ -698,8 +694,8 @@ async fn a_lan_ip_host_keeps_pairing_origin_token_and_local_path_guards() {
     .await;
     assert_eq!(
         status,
-        StatusCode::MISDIRECTED_REQUEST,
-        "malformed Host is refused first"
+        StatusCode::OK,
+        "a device token carries any Host, even a malformed one"
     );
     let (status, _, _) = send(
         &node.tcp(),
@@ -1453,4 +1449,146 @@ async fn turning_the_switch_off_over_the_socket_erases_the_pending_records() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert!(store.pending().unwrap().is_empty());
+}
+
+const REBOUND: &str = "machine.example";
+
+#[tokio::test]
+async fn a_device_token_carries_any_host_and_nothing_else_does() {
+    let node = Node::new();
+    let (_, token) = node.paired().await;
+    let authorization = bearer(&token);
+    let path = "/api/presentation/admission";
+    let (status, _, _) = send(
+        &node.tcp(),
+        "GET",
+        path,
+        &[("host", REBOUND), ("authorization", &authorization)],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "valid token, unknown DNS name");
+    for credentials in [vec![], vec![("authorization", "Bearer never-paired")]] {
+        let mut headers = vec![("host", REBOUND)];
+        headers.extend(credentials);
+        let (status, _, _) = send(&node.tcp(), "GET", path, &headers, None).await;
+        assert_eq!(status, StatusCode::MISDIRECTED_REQUEST, "{headers:?}");
+    }
+    for route in [("GET", "/api/device/identity"), ("GET", "/api/rendezvous")] {
+        let (status, _, _) = send(
+            &node.tcp(),
+            route.0,
+            route.1,
+            &[("host", REBOUND), ("authorization", &authorization)],
+            None,
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::MISDIRECTED_REQUEST,
+            "{route:?} stays checked"
+        );
+    }
+}
+
+#[tokio::test]
+async fn pairing_keeps_the_host_check() {
+    let node = Node::new();
+    let code = node.state.issue_code();
+    let secret = code["payload"]["secret"].as_str().unwrap();
+    let (status, _, _) = send(
+        &node.tcp(),
+        "POST",
+        "/api/device/pair",
+        &[("host", REBOUND)],
+        Some(json!({"secret": secret, "name": "Phone"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::MISDIRECTED_REQUEST);
+}
+
+#[tokio::test]
+async fn a_removed_token_gets_the_host_check_again() {
+    let node = Node::new();
+    let token = node.paired_app("app").await["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (status, _, _) = send(&node.socket(), "DELETE", "/api/device/local", &[], None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = send(
+        &node.tcp(),
+        "GET",
+        "/api/presentation/admission",
+        &[("host", REBOUND), ("authorization", &bearer(&token))],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::MISDIRECTED_REQUEST);
+}
+
+#[tokio::test]
+async fn the_call_socket_token_carries_any_host() {
+    let node = Node::new();
+    let (_, token) = node.paired().await;
+    let offered = format!("sidevoice, sidevoice.token.{token}");
+    let upgrade = |host, protocols: &'static str| {
+        vec![
+            ("host", host),
+            ("upgrade", "websocket"),
+            ("connection", "upgrade"),
+            ("sec-websocket-protocol", protocols),
+        ]
+    };
+    let offered: &'static str = Box::leak(offered.into_boxed_str());
+    let (status, _, _) = send(
+        &node.tcp(),
+        "GET",
+        "/api/presentation/ws",
+        &upgrade(REBOUND, offered),
+        None,
+    )
+    .await;
+    assert_ne!(
+        status,
+        StatusCode::MISDIRECTED_REQUEST,
+        "valid socket token"
+    );
+    for protocols in ["sidevoice", "sidevoice, sidevoice.token.guessed"] {
+        let (status, _, _) = send(
+            &node.tcp(),
+            "GET",
+            "/api/presentation/ws",
+            &upgrade(REBOUND, protocols),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::MISDIRECTED_REQUEST, "{protocols}");
+    }
+}
+
+#[tokio::test]
+async fn a_device_token_also_bypasses_an_explicit_host_allowlist() {
+    let node = Node::new();
+    let (_, token) = node.paired().await;
+    std::env::set_var("SIDEVOICE_ALLOWED_HOSTS", "other.example");
+    let with_token = send(
+        &node.tcp(),
+        "GET",
+        "/api/presentation/admission",
+        &[("host", REBOUND), ("authorization", &bearer(&token))],
+        None,
+    )
+    .await;
+    let without = send(
+        &node.tcp(),
+        "GET",
+        "/api/presentation/admission",
+        &[("host", REBOUND)],
+        None,
+    )
+    .await;
+    std::env::remove_var("SIDEVOICE_ALLOWED_HOSTS");
+    assert_eq!(with_token.0, StatusCode::OK);
+    assert_eq!(without.0, StatusCode::MISDIRECTED_REQUEST);
 }
