@@ -37,15 +37,23 @@ pub(super) async fn guard(
     let removed = protected
         && device.is_none()
         && bearer_token(&headers).is_some_and(|token| state.token_removed(token));
+    let socket_device = if socket_upgrade {
+        socket_token(&headers).and_then(|token| state.authenticate_token(token))
+    } else {
+        None
+    };
+    // DNS rebinding cannot carry a device token, so a request that proves a paired device needs no Host check,
+    // unless an administrator set SIDEVOICE_ALLOWED_HOSTS (even empty): an explicit allowlist stays authoritative.
+    // The token is resolved first: an invalid or removed one still meets the Host check and the usual refusals.
+    let token_vouches = (device.is_some() || socket_device.is_some())
+        && std::env::var_os("SIDEVOICE_ALLOWED_HOSTS").is_none();
+    let host_ok = token_vouches || host_allowed(&headers);
     let auth_failed = !local
         && !removed
-        && (!host_allowed(&headers)
+        && (!host_ok
             || !origin_allowed(&headers)
             || (protected && device.is_none())
-            || (socket_upgrade
-                && socket_token(&headers)
-                    .and_then(|token| state.authenticate_token(token))
-                    .is_none()));
+            || (socket_upgrade && socket_device.is_none()));
     if pairing {
         if let Some(mut response) = state.limits.check_pair(peer, &headers) {
             cors(&mut response, &headers);
@@ -61,7 +69,7 @@ pub(super) async fn guard(
         }
         state.limits.failed_auth(peer);
     }
-    if !host_allowed(&headers) {
+    if !host_ok {
         return failure(
             "request.host_invalid",
             StatusCode::MISDIRECTED_REQUEST,
