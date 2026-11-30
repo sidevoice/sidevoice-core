@@ -28,7 +28,34 @@ const LOCAL_PATHS: [(&str, &str); 5] = [
     ("GET", "/api/connectors/v3"),
 ];
 
+/// Host and Origin policy are read from the process environment, so a test that sets them takes the write side
+/// and every other node holds the read side for its lifetime.
+static ENV: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+#[allow(dead_code)]
+enum EnvHold {
+    Shared(std::sync::RwLockReadGuard<'static, ()>),
+    Exclusive(
+        std::sync::RwLockWriteGuard<'static, ()>,
+        Vec<(&'static str, Option<std::ffi::OsString>)>,
+    ),
+}
+
+impl Drop for EnvHold {
+    fn drop(&mut self) {
+        if let Self::Exclusive(_, saved) = self {
+            for (name, value) in saved.drain(..) {
+                match value {
+                    Some(value) => std::env::set_var(name, value),
+                    None => std::env::remove_var(name),
+                }
+            }
+        }
+    }
+}
+
 struct Node {
+    _env: EnvHold,
     _root: tempfile::TempDir,
     dir: PrivateDir,
     state: Arc<AppState>,
@@ -36,10 +63,27 @@ struct Node {
 
 impl Node {
     fn new() -> Self {
+        let hold = EnvHold::Shared(ENV.read().unwrap_or_else(|poisoned| poisoned.into_inner()));
+        Self::build(hold)
+    }
+
+    /// A node under exclusive control of the given environment variables, restored when it drops.
+    fn with_env(vars: &[(&'static str, &str)]) -> Self {
+        let guard = ENV.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut saved = Vec::new();
+        for (name, value) in vars {
+            saved.push((*name, std::env::var_os(name)));
+            std::env::set_var(name, value);
+        }
+        Self::build(EnvHold::Exclusive(guard, saved))
+    }
+
+    fn build(env: EnvHold) -> Self {
         let (root, dir) = private_dir();
         let room = Arc::new(Room::load(dir.clone()).unwrap());
         let state = app_state(&dir, room, "fixture-host");
         Self {
+            _env: env,
             _root: root,
             dir,
             state,
@@ -828,8 +872,7 @@ async fn preflights_are_answered_for_accepted_origins_only() {
 
 #[tokio::test]
 async fn a_configured_origin_gets_cors_too() {
-    let node = Node::new();
-    std::env::set_var("SIDEVOICE_ALLOWED_ORIGINS", "https://shell.example");
+    let node = Node::with_env(&[("SIDEVOICE_ALLOWED_ORIGINS", "https://shell.example")]);
     let (_, headers, _) = send(
         &node.tcp(),
         "GET",
@@ -1568,11 +1611,10 @@ async fn the_call_socket_token_carries_any_host() {
 }
 
 #[tokio::test]
-async fn a_device_token_also_bypasses_an_explicit_host_allowlist() {
-    let node = Node::new();
+async fn an_explicit_host_allowlist_stays_authoritative_over_a_device_token() {
+    let node = Node::with_env(&[("SIDEVOICE_ALLOWED_HOSTS", "")]);
     let (_, token) = node.paired().await;
-    std::env::set_var("SIDEVOICE_ALLOWED_HOSTS", "other.example");
-    let with_token = send(
+    let (status, _, _) = send(
         &node.tcp(),
         "GET",
         "/api/presentation/admission",
@@ -1580,15 +1622,5 @@ async fn a_device_token_also_bypasses_an_explicit_host_allowlist() {
         None,
     )
     .await;
-    let without = send(
-        &node.tcp(),
-        "GET",
-        "/api/presentation/admission",
-        &[("host", REBOUND)],
-        None,
-    )
-    .await;
-    std::env::remove_var("SIDEVOICE_ALLOWED_HOSTS");
-    assert_eq!(with_token.0, StatusCode::OK);
-    assert_eq!(without.0, StatusCode::MISDIRECTED_REQUEST);
+    assert_eq!(status, StatusCode::MISDIRECTED_REQUEST, "even when empty");
 }

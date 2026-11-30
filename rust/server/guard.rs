@@ -42,9 +42,12 @@ pub(super) async fn guard(
     } else {
         None
     };
-    // DNS rebinding cannot carry a device token, so a request that proves a paired device needs no Host check.
+    // DNS rebinding cannot carry a device token, so a request that proves a paired device needs no Host check,
+    // unless an administrator set SIDEVOICE_ALLOWED_HOSTS (even empty): an explicit allowlist stays authoritative.
     // The token is resolved first: an invalid or removed one still meets the Host check and the usual refusals.
-    let host_ok = device.is_some() || socket_device.is_some() || host_allowed(&headers);
+    let token_vouches = (device.is_some() || socket_device.is_some())
+        && std::env::var_os("SIDEVOICE_ALLOWED_HOSTS").is_none();
+    let host_ok = token_vouches || host_allowed(&headers);
     let auth_failed = !local
         && !removed
         && (!host_ok
