@@ -46,7 +46,7 @@ Beta. What works today:
 - Several devices in the same conversation.
 - One-time pairing codes, per-device tokens and immediate revocation.
 
-To reach your machine from outside your network, serve it at a URL you control (a reverse proxy, say) and list that URL in `SIDEVOICE_PUBLIC_URLS`, so the pairing code carries it.
+To reach your machine from outside your network, serve it at a URL you control (a reverse proxy, say) and list that URL in `SIDEVOICE_PUBLIC_URLS`, so the pairing code carries it. The proxy must pass on the original `Host` ([Behind a reverse proxy](#behind-a-reverse-proxy)).
 
 ## Build it from source
 
@@ -81,9 +81,9 @@ The shared models (`data_dir::models_dir`: `Models` in the program's folder of t
 
 | Variable | What it does |
 |---|---|
-| `SIDEVOICE_PUBLIC_URLS` | Comma-separated additional addresses where devices can reach this machine directly; they go into pairing codes. Each must be `https://` (see Security). When bound to a network interface, the Core also includes its private IP addresses and actual port for native LAN pairing. |
+| `SIDEVOICE_PUBLIC_URLS` | Comma-separated additional addresses where devices can reach this machine directly; they go into pairing codes, and each one's host name is accepted in `Host`. Each must be `https://` (see Security). When bound to a network interface, the Core also includes its private IP addresses and actual port for native LAN pairing. |
 | `SIDEVOICE_TRUSTED_CLUSTER_HOSTS` | Hosts that may receive credentials over plain HTTP. Empty by default (see Security). |
-| `SIDEVOICE_ALLOWED_HOSTS`, `SIDEVOICE_ALLOWED_ORIGINS` | Without an explicit Host list, numeric IP addresses are accepted in `Host` for direct network access; DNS names still need an allowed Host or Origin. Setting `SIDEVOICE_ALLOWED_HOSTS` disables automatic numeric-IP acceptance, including when set to an empty value. Allowed Origins also grant their own Host names. A request that carries a valid device token (a bearer header, or the call socket's token subprotocol) is not subject to the Host check when `SIDEVOICE_ALLOWED_HOSTS` is unset, so a device can reach the machine through a new DNS name or reverse proxy without Core configuration; an explicit `SIDEVOICE_ALLOWED_HOSTS` (even empty) stays authoritative and checks token requests too; pairing, identity and the other open routes keep it, and the Origin check is unchanged. |
+| `SIDEVOICE_ALLOWED_HOSTS`, `SIDEVOICE_ALLOWED_ORIGINS` | The Host check, against DNS rebinding. Without an explicit Host list, numeric IP addresses are accepted in `Host` for direct network access; DNS names need an allowed Host, an allowed Origin or a `SIDEVOICE_PUBLIC_URLS` entry (each grants its own host name). When `SIDEVOICE_ALLOWED_HOSTS` is unset, three requests skip the Host check, so that a device can reach the machine through a new DNS name or reverse proxy without Core configuration: one with a valid device token (a bearer header, or the call socket's token subprotocol); the identity proof, which then signs the Host it was asked by (Security); and a CORS preflight from an explicitly configured Origin. Under a Host that passed only that way, the only Origins accepted are the explicitly configured ones (the desktop app's, `VOICE_PUBLIC_ORIGIN`, `SIDEVOICE_ALLOWED_ORIGINS`), never one merely because it matches the Host; a web page served under such a name needs its origin in `SIDEVOICE_ALLOWED_ORIGINS`. Setting `SIDEVOICE_ALLOWED_HOSTS` (even empty) turns all of that off, numeric-IP acceptance too, so every address not in it fails with 421: to name an address ahead of time, prefer `SIDEVOICE_ALLOWED_ORIGINS`. Pairing and discovery (`/api/rendezvous`) always keep the Host check. |
 | `SIDEVOICE_CORE_HOST`, `SIDEVOICE_CORE_PORT` | Where to listen (default `127.0.0.1:10829`). |
 
 The Connector binds the Core to all IPv4 interfaces by default. Its pairing code lists up to seven private IP
@@ -92,6 +92,14 @@ can use one of these for direct LAN pairing after the person's private HTTP cons
 `SIDEVOICE_ALLOWED_HOSTS` still restricts the advertised addresses to those its Host policy accepts. The list is a
 local hint, not a proof that another device can route to an address; firewall, network and browser policy still
 apply. The Core's standalone bind default remains loopback.
+
+### Behind a reverse proxy
+
+The proxy must pass on the original `Host` header. Caddy, Traefik and Nginx Proxy Manager do by default; nginx needs
+`proxy_set_header Host $host;` (its default sends `127.0.0.1`), Apache `ProxyPreserveHost On`. The Core proves its
+identity for the host name it was asked by and reads only `Host` (`X-Forwarded-Host` and `Forwarded` are ignored, as
+a page can set them), so behind a proxy that rewrites `Host` the proof names `127.0.0.1` and the app refuses the
+address as answering under another name. The port does not matter.
 
 ## Security
 
@@ -111,6 +119,15 @@ apply. The Core's standalone bind default remains loopback.
 - **Discovery** (`GET /api/rendezvous`, `GET /api/device/identity`) answers without a token and says only what
   pairing needs: that this is a Sidevoice machine, its fingerprint and public key, and a signature over the
   caller's nonce. The machine's name is given only to a paired device.
+- **The identity proof is bound to its Host.** `GET /api/device/identity?nonce=` answers `signed_host` (the raw
+  `Host` header's name: lowercase, no port, brackets or trailing dot) and `host_signature`, the machine key's
+  signature over `sidevoice-node-identity-v2\n<signed_host>\n<nonce>`; a client checks it and that `signed_host` is
+  the host name it connected to. Because of that binding it answers under any Host (unless
+  `SIDEVOICE_ALLOWED_HOSTS` is set): a DNS-rebinding page can only get proofs for its own name. The older
+  `signature`, over the bare nonce, is deprecated and still sent only under a Host the Host check accepts, and on
+  the local channel. No parseable `Host`, nothing signed. Any page can therefore read the machine's fingerprint and
+  public key: a stable identifier that also tells it Sidevoice is installed. First contact needs the key, so this is
+  accepted.
 - **Network limits.** In each 60-second window the TCP listener allows 10 failed pairing attempts per peer IP and
   40 globally, or 60 failed authentication attempts per peer IP and 300 globally. Further attempts receive 429
   with `Retry-After`. It serves at most 256 concurrent HTTP or WebSocket connections. The peer is the direct TCP
@@ -124,9 +141,11 @@ apply. The Core's standalone bind default remains loopback.
   yours (a Kubernetes cluster's pod network, say): whoever can read that network can read those credentials.
 - **Proxies are trusted.** A reverse proxy between a device and this machine terminates TLS on both sides: it sees the pairing
   secret redeemed through it, device tokens and all the traffic, including what you say as text and the agent's
-  replies. The machine's signed identity proves which machine answered; it encrypts nothing. Use only a proxy you
-  trust, or reach the machine directly. End-to-end encryption to the machine's pinned identity is planned, not
-  there yet.
+  replies. The signed identity encrypts nothing, and it proves less than which machine answered: only that whatever
+  answered could get this machine to sign for the name the device used. Anything that can reach the Core's port
+  directly (on the LAN, over Tailscale, through a port forward) can send any `Host` and relay a proof; only TLS to an
+  address you trust stops that. Use only a proxy you trust, or reach the machine directly. End-to-end encryption to
+  the machine's pinned identity is planned, not there yet.
 - **Crash reports.** The core sends **its own** crash reports to the developers (Sentry), on by default and never asked;
   one machine setting turns it off. When the core panics it keeps one record on the machine (`D/core/crashes`) and sends it
   at its next start, in the background, then deletes it. The record and the report hold a closed list and nothing else:
