@@ -19,26 +19,22 @@ impl Room {
             return Err(RoomError::new(429, "room.input_backlog_full"));
         }
         // Selecting needs no active binding: the conversation may come back.
-        let title = inner
-            .bindings
-            .newest_active(thread)
-            .and_then(|binding| binding.title.clone());
+        let title = inner.titles.get(thread).map(str::to_owned);
         let Some(client) = inner.browsers.get_mut(sid) else {
             return Err(RoomError::new(409, "room.browser_absent"));
         };
         if client.is_on(thread) {
             return Ok(
-                json!({"status":"already_active","binding":client.target.as_ref().map(Target::view),
+                json!({"status":"already_active","binding":client.target.as_ref().map(|t|t.view(title.as_deref())),
                     "epoch":inner.conversations.epoch(thread)}),
             );
         }
         client.sent = 0;
         let target = Target {
             thread: thread.into(),
-            title,
             binding_id: id(),
         };
-        let view = target.view();
+        let view = target.view(title.as_deref());
         client.refocus(target);
         inner.withdraw(sid, "focus_changed", |_, _| true);
         inner.report_working(sid);
@@ -52,19 +48,14 @@ impl Room {
             return false;
         }
         let mut inner = self.inner.lock().expect("room lock");
-        let Some(title) = inner
-            .bindings
-            .newest_active(thread)
-            .map(|binding| binding.title.clone())
-        else {
+        if inner.bindings.newest_active(thread).is_none() {
             return false;
-        };
+        }
         let Some(browser) = inner.browsers.get_mut(sid) else {
             return false;
         };
         browser.target = Some(Target {
             thread: thread.into(),
-            title,
             binding_id: id(),
         });
         inner.report_working(sid);
@@ -80,7 +71,7 @@ impl Room {
             return Err(RoomError::new(409, "room.focus_changed"));
         }
         let target = Target::none();
-        let view = target.view();
+        let view = target.view(None);
         c.refocus(target);
         inner.withdraw(sid, "focus_changed", |_, _| true);
         Ok(json!({"status":"activated","binding":view,"epoch":0}))

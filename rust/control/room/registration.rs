@@ -2,9 +2,9 @@
 use serde_json::{json, Value};
 use tracing::{field, info, info_span, warn};
 
-use super::bindings::Binding;
 use super::declaration::Declaration;
 use super::error::RoomError;
+use super::titles;
 use super::util::{field as text, id, valid_thread};
 use super::Room;
 use crate::log_safe::ClientId;
@@ -15,7 +15,7 @@ impl Room {
         json!(inner
             .bindings
             .active()
-            .map(Binding::view)
+            .map(|binding| binding.view(inner.titles.get(&binding.thread)))
             .collect::<Vec<_>>())
     }
     /// A connector binds one of its agent threads to the room. The event is written after the room lock is released.
@@ -97,6 +97,14 @@ impl Room {
         let binding = inner.bindings.get_or_create(&bid, cid, thread);
         binding.renew(Declaration::parse(data));
         let actual_thread = binding.thread.clone();
+        // The title it declares names the conversation only if it has no name yet: a reconnect never undoes a
+        // rename. A write that fails changes nothing the person was told; the next save writes it, and a restart
+        // before that names the conversation again at the next registration.
+        if let Some(title) = titles::declared(data) {
+            if inner.titles.seed(&actual_thread, title) {
+                let _ = self.save(&inner);
+            }
+        }
         Ok(
             json!({"client_ref": data.get("client_ref"), "binding_id": bid, "thread": actual_thread,
                 "epoch":inner.conversations.epoch(&actual_thread),

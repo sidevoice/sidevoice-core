@@ -12,5 +12,6 @@ mod recovery;
 mod replay;
 mod speaking_style;
 mod support;
+mod titles;
 mod turns;
 mod unheard;

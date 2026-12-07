@@ -147,6 +147,8 @@ const REFUSALS: &[(&str, &str)] = &[
     ("room.text_empty", "core.text-empty"),
     ("room.text_too_long", "core.text-too-long"),
     ("room.thread_invalid", "core.thread-invalid"),
+    ("room.thread_unknown", "core.thread-unknown"),
+    ("room.title_invalid", "core.title-invalid"),
     ("room.turns_full", "core.turns-full"),
 ];
 

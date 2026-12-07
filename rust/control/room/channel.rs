@@ -76,12 +76,19 @@ impl Room {
         // A person's remembered card can be closed while its machine has no loaded binding after a restart.
         // Persist that intent before acknowledging the close; old binding replay must not undo it.
         let record = inner.shown.forget(thread);
-        if inner.closed_threads.insert(thread.to_owned()) && self.save(inner).is_err() {
-            inner.closed_threads.remove(thread);
+        // The conversation's title goes with it. A conversation the agent already left is closed as far as
+        // `closed_threads` goes, but its title is still written: that write is what forgets it.
+        let title = inner.titles.forget(thread);
+        let newly_closed = inner.closed_threads.insert(thread.to_owned());
+        if (newly_closed || title.is_some()) && self.save(inner).is_err() {
+            if newly_closed {
+                inner.closed_threads.remove(thread);
+            }
             // Not closed: the conversation must stay findable by the next sweep.
             if let Some(record) = record {
                 inner.shown.put(thread, record);
             }
+            inner.titles.put(thread, title);
             return Err(RoomError::new(500, "room.state_save_failed"));
         }
         let notify = bindings

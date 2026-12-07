@@ -37,7 +37,6 @@ struct InputDraft<'a> {
     epoch: u64,
     thread_id: &'a str,
     binding_id: &'a str,
-    title: Option<String>,
     language: &'a str,
     message_id: &'a str,
     /// The client's id for the turn the words were spoken in; none for typed text.
@@ -97,7 +96,6 @@ impl Room {
         let revision = c.revision;
         let epoch = inner.conversations.epoch(thread);
         let language = c.language.clone();
-        let title = c.target.as_ref().and_then(|t| t.title.clone());
         inner.queue_input(InputDraft {
             row_id,
             text,
@@ -106,7 +104,6 @@ impl Room {
             epoch,
             thread_id: thread,
             binding_id: bid,
-            title,
             language: &language,
             message_id,
             turn_id: None,
@@ -260,10 +257,6 @@ impl Room {
             return Ok(inner.not_sent(sid, row_id, revision, turn_id, Some(thread)));
         }
         let language = browser.language.clone();
-        let title = inner
-            .bindings
-            .newest_active(thread)
-            .and_then(|binding| binding.title.clone());
         inner.room_for_bytes(text.len() + super::unheard::BLOCK_BYTES)?;
         let browser = inner
             .browsers
@@ -293,7 +286,6 @@ impl Room {
             epoch,
             thread_id: thread,
             binding_id: binding,
-            title,
             language: &language,
             message_id: &message_id,
             turn_id: Some(turn_id),
@@ -421,7 +413,6 @@ impl Inner {
             epoch: turn.epoch,
             thread_id: thread,
             binding_id: bid,
-            title: turn.title.clone(),
             language: &turn.language,
             message_id: &message_id,
             turn_id: Some(&turn.turn_id),
@@ -442,7 +433,6 @@ impl Inner {
             epoch,
             thread_id,
             binding_id,
-            title,
             language,
             message_id,
             turn_id,
@@ -452,7 +442,7 @@ impl Inner {
             speaking_style,
         } = draft;
         let mut payload = json!({"thread_id":thread_id,"text":text,"message_id":message_id,"session_id":session_id,
-            "history_id":row_id,"revision":revision,"epoch":epoch,"channel":"voice","binding_id":binding_id,"title":title});
+            "history_id":row_id,"revision":revision,"epoch":epoch,"channel":"voice","binding_id":binding_id,"title":self.titles.get(thread_id)});
         if let Some(said_at) = said_at {
             payload["late"] = json!(true);
             payload["said_at"] = json!(rfc3339(said_at));

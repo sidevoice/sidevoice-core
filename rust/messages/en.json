@@ -26,6 +26,8 @@
   "settings.ui_language_invalid": "The interface language is not valid.",
   "room.full": "The maximum number of browsers is already connected.",
   "room.thread_invalid": "Invalid conversation identifier.",
+  "room.thread_unknown": "That conversation was not found.",
+  "room.title_invalid": "A conversation name needs 1 to 80 characters and no control characters.",
   "room.connector_disconnected": "The connector is not connected.",
   "room.binding_foreign": "Unknown or foreign binding.",
   "room.binding_thread_mismatch": "This binding belongs to a different conversation.",

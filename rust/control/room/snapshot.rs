@@ -1,7 +1,7 @@
 //! The diagnostic snapshot of the room and of one call.
 use serde_json::{json, Map, Value};
 
-use super::browsers::{Browser, Target};
+use super::browsers::Browser;
 use super::Room;
 
 impl Room {
@@ -18,9 +18,9 @@ impl Room {
         let room_utterances: Vec<Value> = utterances.iter().map(|entry| entry.1.clone()).collect();
         let call_utterances: Vec<Value> =
             utterances.into_iter().filter_map(|entry| entry.2).collect();
-        json!({"binding":c.and_then(Browser::bound_target).map(Target::view),
+        json!({"binding":c.and_then(Browser::bound_target).map(|t|t.view(inner.titles.get(&t.thread))),
         "room":{"revision":c.map_or(0,|b|b.revision),"speaking":c.is_some_and(|b|b.speaking),"switching":false,"clients":inner.browsers.len(),"utterances":room_utterances,"client_errors":inner.client_errors.view()},
         "clients":inner.browsers.iter().map(|(id,b)|json!({"id":id,"device_id":b.device,"connected":true,"user_speaking":b.speaking,"turn_revision":b.turn_revision})).collect::<Vec<_>>(),
-        "call":c.map(|b|json!({"id":sid,"target":b.target.as_ref().map(Target::view).unwrap_or(json!({})),"connected":true,"user_speaking":b.speaking,"error":Value::Null,"sent":b.sent,"last_delivery":Value::Null,"revision":b.revision,"utterances":call_utterances}))})
+        "call":c.map(|b|json!({"id":sid,"target":b.target.as_ref().map(|t|t.view(inner.titles.get(&t.thread))).unwrap_or(json!({})),"connected":true,"user_speaking":b.speaking,"error":Value::Null,"sent":b.sent,"last_delivery":Value::Null,"revision":b.revision,"utterances":call_utterances}))})
     }
 }
