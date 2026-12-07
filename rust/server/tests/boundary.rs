@@ -14,7 +14,7 @@ use serde_json::{json, Map, Value};
 use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
 use tower::ServiceExt;
 
-use super::support::{app_state, private_dir};
+use super::support::{app_state, private_dir, EnvHold};
 use crate::control::room::Room;
 use crate::server::{router, AppState};
 use crate::storage::PrivateDir;
@@ -28,32 +28,6 @@ const LOCAL_PATHS: [(&str, &str); 5] = [
     ("GET", "/api/connectors/v3"),
 ];
 
-/// Host and Origin policy are read from the process environment, so a test that sets them takes the write side
-/// and every other node holds the read side for its lifetime.
-static ENV: std::sync::RwLock<()> = std::sync::RwLock::new(());
-
-#[allow(dead_code)]
-enum EnvHold {
-    Shared(std::sync::RwLockReadGuard<'static, ()>),
-    Exclusive(
-        std::sync::RwLockWriteGuard<'static, ()>,
-        Vec<(&'static str, Option<std::ffi::OsString>)>,
-    ),
-}
-
-impl Drop for EnvHold {
-    fn drop(&mut self) {
-        if let Self::Exclusive(_, saved) = self {
-            for (name, value) in saved.drain(..) {
-                match value {
-                    Some(value) => std::env::set_var(name, value),
-                    None => std::env::remove_var(name),
-                }
-            }
-        }
-    }
-}
-
 struct Node {
     _env: EnvHold,
     _root: tempfile::TempDir,
@@ -63,19 +37,12 @@ struct Node {
 
 impl Node {
     fn new() -> Self {
-        let hold = EnvHold::Shared(ENV.read().unwrap_or_else(|poisoned| poisoned.into_inner()));
-        Self::build(hold)
+        Self::build(EnvHold::shared())
     }
 
     /// A node under exclusive control of the given environment variables, restored when it drops.
     fn with_env(vars: &[(&'static str, &str)]) -> Self {
-        let guard = ENV.write().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut saved = Vec::new();
-        for (name, value) in vars {
-            saved.push((*name, std::env::var_os(name)));
-            std::env::set_var(name, value);
-        }
-        Self::build(EnvHold::Exclusive(guard, saved))
+        Self::build(EnvHold::exclusive(vars))
     }
 
     fn build(env: EnvHold) -> Self {
@@ -543,8 +510,14 @@ async fn every_route_but_the_open_ones_needs_a_device_token() {
     keys.sort();
     assert_eq!(
         keys,
-        ["fingerprint", "public_key", "signature"],
-        "no host name before a code is redeemed"
+        [
+            "fingerprint",
+            "host_signature",
+            "public_key",
+            "signature",
+            "signed_host"
+        ],
+        "no machine name before a code is redeemed, only the Host it was asked by"
     );
     let (status, _, _) = send(
         &node.tcp(),
@@ -1517,21 +1490,19 @@ async fn a_device_token_carries_any_host_and_nothing_else_does() {
         let (status, _, _) = send(&node.tcp(), "GET", path, &headers, None).await;
         assert_eq!(status, StatusCode::MISDIRECTED_REQUEST, "{headers:?}");
     }
-    for route in [("GET", "/api/device/identity"), ("GET", "/api/rendezvous")] {
-        let (status, _, _) = send(
-            &node.tcp(),
-            route.0,
-            route.1,
-            &[("host", REBOUND), ("authorization", &authorization)],
-            None,
-        )
-        .await;
-        assert_eq!(
-            status,
-            StatusCode::MISDIRECTED_REQUEST,
-            "{route:?} stays checked"
-        );
-    }
+    let (status, _, _) = send(
+        &node.tcp(),
+        "GET",
+        "/api/rendezvous",
+        &[("host", REBOUND), ("authorization", &authorization)],
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::MISDIRECTED_REQUEST,
+        "an open route stays checked"
+    );
 }
 
 #[tokio::test]
@@ -1623,4 +1594,342 @@ async fn an_explicit_host_allowlist_stays_authoritative_over_a_device_token() {
     )
     .await;
     assert_eq!(status, StatusCode::MISDIRECTED_REQUEST, "even when empty");
+}
+
+// --- The identity proof bound to its Host; Origin and preflights under a foreign Host --------------
+
+/// Whether `signature` (P1363, base64url) is the node's over `payload`.
+fn signed_by(node: &Node, payload: &str, signature: &str) -> bool {
+    use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+    use p256::ecdsa::{signature::Verifier, Signature, VerifyingKey};
+    use p256::pkcs8::DecodePublicKey;
+    let der = STANDARD.decode(&node.state.identity.public_key).unwrap();
+    let key = VerifyingKey::from_public_key_der(&der).unwrap();
+    let Ok(raw) = URL_SAFE_NO_PAD.decode(signature) else {
+        return false;
+    };
+    Signature::from_slice(&raw)
+        .is_ok_and(|signature| key.verify(payload.as_bytes(), &signature).is_ok())
+}
+
+fn bound(host: &str, nonce: &str) -> String {
+    format!("sidevoice-node-identity-v2\n{host}\n{nonce}")
+}
+
+fn bare(nonce: &str) -> String {
+    format!("sidevoice-node-identity:{nonce}")
+}
+
+/// The identity proof for a fresh nonce, asked with `headers`.
+async fn identity_proof(app: &Router, headers: &[(&str, &str)]) -> (StatusCode, Value, String) {
+    let nonce = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([5u8; 32]);
+    let path = format!("/api/device/identity?nonce={nonce}");
+    let (status, _, body) = send(app, "GET", &path, headers, None).await;
+    (status, body, nonce)
+}
+
+#[tokio::test]
+async fn under_a_foreign_host_the_identity_proof_is_bound_to_that_host_only() {
+    let node = Node::new();
+    let (status, body, nonce) = identity_proof(&node.tcp(), &[("host", REBOUND)]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["signed_host"], REBOUND);
+    assert!(
+        body.get("signature").is_none(),
+        "no bare-nonce proof for a Host the policy does not accept"
+    );
+    let signature = body["host_signature"].as_str().unwrap();
+    assert!(signed_by(&node, &bound(REBOUND, &nonce), signature));
+    assert!(
+        !signed_by(&node, &bound("127.0.0.1", &nonce), signature),
+        "useless for any other name"
+    );
+    assert!(!signed_by(&node, &bare(&nonce), signature));
+}
+
+#[tokio::test]
+async fn an_accepted_host_gets_the_bound_proof_and_the_legacy_one() {
+    let node = Node::new();
+    for (app, host, signed) in [
+        (node.tcp(), "127.0.0.1:10829", "127.0.0.1"),
+        (node.tcp(), "192.168.1.4:10829", "192.168.1.4"),
+        (node.socket(), "localhost", "localhost"),
+    ] {
+        let (status, body, nonce) = identity_proof(&app, &[("host", host)]).await;
+        assert_eq!(status, StatusCode::OK, "{host}: {body}");
+        assert_eq!(body["signed_host"], signed);
+        let bound_signature = body["host_signature"].as_str().unwrap();
+        assert!(signed_by(&node, &bound(signed, &nonce), bound_signature));
+        let legacy = body["signature"].as_str().unwrap();
+        assert!(
+            signed_by(&node, &bare(&nonce), legacy),
+            "the legacy proof stays where the Host check passes: {host}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_signed_host_is_the_raw_host_name_without_port_or_trailing_dot() {
+    let node = Node::new();
+    for (headers, signed) in [
+        (vec![("host", "Machine.Example.:8443")], "machine.example"),
+        (vec![("host", "[::1]:10829")], "::1"),
+        (
+            vec![
+                ("host", "127.0.0.1:10829"),
+                ("x-forwarded-host", "core.example.com"),
+                ("forwarded", "host=core.example.com"),
+            ],
+            "127.0.0.1",
+        ),
+    ] {
+        let (status, body, nonce) = identity_proof(&node.tcp(), &headers).await;
+        assert_eq!(status, StatusCode::OK, "{headers:?}");
+        assert_eq!(body["signed_host"], signed, "{headers:?}");
+        let signature = body["host_signature"].as_str().unwrap();
+        assert!(signed_by(&node, &bound(signed, &nonce), signature));
+    }
+}
+
+#[tokio::test]
+async fn nothing_is_signed_without_a_parseable_host_or_past_an_explicit_allowlist() {
+    let node = Node::new();
+    for host in ["[fd12::5]junk", "machine.example:bad", "."] {
+        let (status, body, _) = identity_proof(&node.tcp(), &[("host", host)]).await;
+        assert_eq!(status, StatusCode::MISDIRECTED_REQUEST, "{host}");
+        assert!(body.get("host_signature").is_none() && body.get("signature").is_none());
+    }
+    drop(node);
+    let node = Node::with_env(&[("SIDEVOICE_ALLOWED_HOSTS", "")]);
+    let (status, _, _) = identity_proof(&node.tcp(), &[("host", REBOUND)]).await;
+    assert_eq!(
+        status,
+        StatusCode::MISDIRECTED_REQUEST,
+        "an explicit allowlist stays authoritative"
+    );
+}
+
+#[tokio::test]
+async fn under_a_foreign_host_the_identity_proof_keeps_its_origin_check() {
+    let node = Node::new();
+    for (origin, expected) in [
+        (APP, StatusCode::OK),
+        ("http://machine.example", StatusCode::FORBIDDEN),
+        ("https://evil.example", StatusCode::FORBIDDEN),
+    ] {
+        let (status, _, _) =
+            identity_proof(&node.tcp(), &[("host", REBOUND), ("origin", origin)]).await;
+        assert_eq!(status, expected, "{origin}");
+    }
+}
+
+/// F1: a token carries the request past the Host check, but then an Origin must be one explicitly configured; one
+/// that matches the foreign Host is what a rebinding page sends.
+#[tokio::test]
+async fn under_a_foreign_host_a_token_takes_only_a_configured_origin() {
+    let node = Node::with_env(&[("SIDEVOICE_ALLOWED_ORIGINS", "https://shell.example")]);
+    let (_, token) = node.paired().await;
+    let authorization = bearer(&token);
+    let same_origin = "http://machine.example";
+    for (method, path, body) in [
+        ("GET", "/api/device/devices", None),
+        ("GET", "/api/presentation/admission", None),
+        (
+            "POST",
+            "/api/presentation/text",
+            Some(json!({"text": "hi"})),
+        ),
+        (
+            "PATCH",
+            "/api/device/devices/nobody",
+            Some(json!({"name": "Phone"})),
+        ),
+    ] {
+        for origin in [same_origin, "https://evil.example"] {
+            let headers = [
+                ("host", REBOUND),
+                ("origin", origin),
+                ("authorization", authorization.as_str()),
+            ];
+            let (status, answer_headers, _) =
+                send(&node.tcp(), method, path, &headers, body.clone()).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path} {origin}");
+            assert_eq!(allowed_origin(&answer_headers), None);
+        }
+    }
+    for origin in [Some(APP), Some("https://shell.example"), None] {
+        let mut headers = vec![("host", REBOUND), ("authorization", authorization.as_str())];
+        headers.extend(origin.map(|origin| ("origin", origin)));
+        let (status, _, _) = send(&node.tcp(), "GET", "/api/device/devices", &headers, None).await;
+        assert_eq!(status, StatusCode::OK, "{origin:?}");
+    }
+    let (status, _, _) = send(
+        &node.tcp(),
+        "GET",
+        "/api/device/devices",
+        &[
+            ("host", "192.168.1.4:10829"),
+            ("origin", "http://192.168.1.4:10829"),
+            ("authorization", &authorization),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "an accepted Host keeps its same-origin pages"
+    );
+}
+
+#[tokio::test]
+async fn under_a_foreign_host_the_call_socket_takes_only_a_configured_origin() {
+    let node = Node::new();
+    let (_, token) = node.paired().await;
+    let offered = format!("sidevoice, sidevoice.token.{token}");
+    for (origin, refused) in [("http://machine.example", true), (APP, false)] {
+        let (status, _, _) = send(
+            &node.tcp(),
+            "GET",
+            "/api/presentation/ws",
+            &[
+                ("host", REBOUND),
+                ("origin", origin),
+                ("upgrade", "websocket"),
+                ("connection", "upgrade"),
+                ("sec-websocket-protocol", &offered),
+            ],
+            None,
+        )
+        .await;
+        assert_eq!(
+            status == StatusCode::FORBIDDEN,
+            refused,
+            "{origin}: {status}"
+        );
+        assert_ne!(status, StatusCode::MISDIRECTED_REQUEST, "{origin}");
+    }
+}
+
+fn preflight_headers<'a>(host: &'a str, origin: Option<&'a str>) -> Vec<(&'a str, &'a str)> {
+    let mut headers = vec![
+        ("host", host),
+        ("access-control-request-method", "POST"),
+        (
+            "access-control-request-headers",
+            "authorization, content-type",
+        ),
+        ("access-control-request-private-network", "true"),
+    ];
+    headers.extend(origin.map(|origin| ("origin", origin)));
+    headers
+}
+
+/// F2: a preflight carries no token, so under a foreign Host it is answered, private network included, only for an
+/// explicitly configured Origin; anything else is refused as before.
+#[tokio::test]
+async fn under_a_foreign_host_only_a_configured_origin_gets_a_preflight() {
+    let node = Node::with_env(&[("SIDEVOICE_ALLOWED_ORIGINS", "https://shell.example")]);
+    for origin in [APP, "https://shell.example"] {
+        let headers = preflight_headers(REBOUND, Some(origin));
+        let (status, granted, _) = send(
+            &node.tcp(),
+            "OPTIONS",
+            "/api/presentation/text",
+            &headers,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{origin}");
+        assert_eq!(allowed_origin(&granted), Some(origin));
+        assert_eq!(granted["access-control-allow-private-network"], "true");
+        assert!(granted[header::ACCESS_CONTROL_ALLOW_HEADERS]
+            .to_str()
+            .unwrap()
+            .contains("authorization"));
+    }
+    for origin in [
+        Some("http://machine.example"),
+        Some("https://evil.example"),
+        None,
+    ] {
+        let headers = preflight_headers(REBOUND, origin);
+        let (status, granted, _) = send(
+            &node.tcp(),
+            "OPTIONS",
+            "/api/presentation/text",
+            &headers,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::MISDIRECTED_REQUEST, "{origin:?}");
+        assert_eq!(allowed_origin(&granted), None);
+        assert!(!granted.contains_key("access-control-allow-private-network"));
+    }
+}
+
+#[tokio::test]
+async fn an_accepted_host_keeps_its_same_origin_preflights() {
+    let node = Node::new();
+    let headers = preflight_headers("192.168.1.4:10829", Some("http://192.168.1.4:10829"));
+    let (status, granted, _) = send(
+        &node.tcp(),
+        "OPTIONS",
+        "/api/presentation/text",
+        &headers,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(allowed_origin(&granted), Some("http://192.168.1.4:10829"));
+    assert_eq!(granted["access-control-allow-private-network"], "true");
+}
+
+#[tokio::test]
+async fn an_explicit_host_allowlist_refuses_foreign_host_preflights_too() {
+    let node = Node::with_env(&[("SIDEVOICE_ALLOWED_HOSTS", "")]);
+    let headers = preflight_headers(REBOUND, Some(APP));
+    let (status, granted, _) = send(
+        &node.tcp(),
+        "OPTIONS",
+        "/api/presentation/text",
+        &headers,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::MISDIRECTED_REQUEST);
+    assert_eq!(allowed_origin(&granted), None);
+}
+
+/// A Host-preserving proxy's URL listed in SIDEVOICE_PUBLIC_URLS goes into codes, so the node answers there: its
+/// identity, its pairing and its pages, with or without an explicit Host allowlist.
+#[tokio::test]
+async fn an_advertised_public_url_is_a_host_the_node_answers_at() {
+    for allowlist in [None, Some("")] {
+        let mut vars = vec![("SIDEVOICE_PUBLIC_URLS", "https://core.example.com")];
+        vars.extend(allowlist.map(|value| ("SIDEVOICE_ALLOWED_HOSTS", value)));
+        let node = Node::with_env(&vars);
+        let code = node.state.issue_code();
+        assert!(code["payload"]["urls"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("https://core.example.com")));
+        let host = [("host", "core.example.com")];
+        let (status, body, _) = identity_proof(&node.tcp(), &host).await;
+        assert_eq!(status, StatusCode::OK, "{allowlist:?}");
+        assert!(body["signature"].is_string(), "an accepted Host");
+        let secret = code["payload"]["secret"].as_str().unwrap();
+        let (status, _, body) = send(
+            &node.tcp(),
+            "POST",
+            "/api/device/pair",
+            &[
+                ("host", "core.example.com"),
+                ("origin", "https://core.example.com"),
+            ],
+            Some(json!({"secret": secret, "name": "Phone"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{allowlist:?}: {body}");
+    }
 }

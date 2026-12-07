@@ -18,6 +18,7 @@ use crate::log_safe::ClientId;
 
 use super::refusal::{refuse, require_origin, Handled, Refusal};
 use super::request::query;
+use super::trust::{host_allowed, signed_host};
 use super::{AppState, AuthenticatedDevice};
 
 const MAX_FIELD: usize = 200;
@@ -51,11 +52,22 @@ async fn identity(State(state): State<Arc<AppState>>, headers: HeaderMap, uri: U
             &headers,
         ));
     }
-    Ok(Json(
-        json!({"fingerprint": state.identity.fingerprint, "public_key": state.identity.public_key,
-        "signature": state.identity.sign(&nonce)}),
-    )
-    .into_response())
+    // The guard lets a Host its policy does not accept reach this route only because the proof names it.
+    let Some(host) = signed_host(&headers) else {
+        return Err(refuse(
+            "request.host_invalid",
+            StatusCode::MISDIRECTED_REQUEST,
+            &headers,
+        ));
+    };
+    let mut proof = json!({"fingerprint": state.identity.fingerprint, "public_key": state.identity.public_key,
+        "signed_host": host, "host_signature": state.identity.sign_for_host(&host, &nonce)});
+    // Deprecated: the bare-nonce proof, for clients that predate `host_signature`, only where the Host policy accepts
+    // the Host as it did before. Under any other Host it would be a signing oracle for a rebinding page.
+    if host_allowed(&headers) {
+        proof["signature"] = json!(state.identity.sign(&nonce));
+    }
+    Ok(Json(proof).into_response())
 }
 
 #[derive(Deserialize)]

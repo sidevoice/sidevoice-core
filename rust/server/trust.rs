@@ -81,6 +81,9 @@ fn normalize_path(path: &str) -> String {
     format!("/{}", segments.join("/"))
 }
 
+/// Whether a browser request may come from its `Origin`: none at all, an explicitly configured one, or one that is the
+/// same origin as the `Host` — the last only while the Host itself passes the Host policy. Under a Host that got in
+/// only through a device token, a matching Origin is what a DNS-rebinding page sends, so it proves nothing.
 pub(super) fn origin_allowed(headers: &HeaderMap) -> bool {
     let Some(origin) = headers
         .get(header::ORIGIN)
@@ -89,14 +92,27 @@ pub(super) fn origin_allowed(headers: &HeaderMap) -> bool {
         return true;
     };
     let origin = origin.trim_end_matches('/');
+    configured_origin(origin) || (host_allowed(headers) && same_origin_as_host(origin, headers))
+}
+
+/// Whether the request carries an `Origin` the build or an administrator named: the desktop shell's,
+/// `VOICE_PUBLIC_ORIGIN` or `SIDEVOICE_ALLOWED_ORIGINS`. Never true without an Origin.
+pub(super) fn explicit_origin(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|origin| configured_origin(origin.trim_end_matches('/')))
+}
+
+fn configured_origin(origin: &str) -> bool {
     let public_origin = std::env::var("VOICE_PUBLIC_ORIGIN").unwrap_or_default();
     let configured = std::env::var("SIDEVOICE_ALLOWED_ORIGINS").unwrap_or_default();
-    let allowed = DESKTOP_ORIGINS
+    let named = DESKTOP_ORIGINS
         .into_iter()
         .chain(public_origin.split(',').map(str::trim))
         .chain(configured.split(',').map(str::trim))
         .any(|item| !item.is_empty() && item.trim_end_matches('/') == origin);
-    allowed || same_origin_as_host(origin, headers)
+    named
 }
 
 fn same_origin_as_host(origin: &str, headers: &HeaderMap) -> bool {
@@ -128,6 +144,22 @@ pub(super) fn host_allowed(headers: &HeaderMap) -> bool {
     if matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1") {
         return true;
     }
+    host_allowed_by_env(&host)
+}
+
+/// A numeric LAN address belongs in a pairing code only when the same Host would be accepted by the TCP guard.
+/// In particular, an explicit administrator allowlist remains restrictive.
+pub(super) fn advertised_ip_allowed(ip: IpAddr) -> bool {
+    host_allowed_by_env(&ip.to_string())
+}
+
+/// Whether an administrator set `SIDEVOICE_ALLOWED_HOSTS` (even empty, even unreadable): then it alone decides which
+/// Hosts get in, and nothing else (a device token, a bound identity proof, a preflight) is let past it.
+pub(super) fn host_allowlist_set() -> bool {
+    std::env::var_os("SIDEVOICE_ALLOWED_HOSTS").is_some()
+}
+
+fn host_allowed_by_env(host: &str) -> bool {
     let allowed_hosts = match std::env::var("SIDEVOICE_ALLOWED_HOSTS") {
         Ok(value) => Some(value),
         Err(std::env::VarError::NotPresent) => None,
@@ -136,32 +168,24 @@ pub(super) fn host_allowed(headers: &HeaderMap) -> bool {
     };
     let configured = std::env::var("SIDEVOICE_ALLOWED_ORIGINS").unwrap_or_default();
     let public_origin = std::env::var("VOICE_PUBLIC_ORIGIN").unwrap_or_default();
-    host_allowed_by_policy(&host, allowed_hosts.as_deref(), &configured, &public_origin)
-}
-
-/// A numeric LAN address belongs in a pairing code only when the same Host would be accepted by the TCP guard.
-/// In particular, an explicit administrator allowlist remains restrictive.
-pub(super) fn advertised_ip_allowed(ip: IpAddr) -> bool {
-    let allowed_hosts = match std::env::var("SIDEVOICE_ALLOWED_HOSTS") {
-        Ok(value) => Some(value),
-        Err(std::env::VarError::NotPresent) => None,
-        Err(std::env::VarError::NotUnicode(_)) => Some(String::new()),
-    };
-    let configured = std::env::var("SIDEVOICE_ALLOWED_ORIGINS").unwrap_or_default();
-    let public_origin = std::env::var("VOICE_PUBLIC_ORIGIN").unwrap_or_default();
+    let public_urls = std::env::var("SIDEVOICE_PUBLIC_URLS").unwrap_or_default();
     host_allowed_by_policy(
-        &ip.to_string(),
+        host,
         allowed_hosts.as_deref(),
         &configured,
         &public_origin,
+        &public_urls,
     )
 }
 
+/// `configured`, `public_origin` and `public_urls` are comma-separated URLs an administrator named, and each grants
+/// its own host name whatever `allowed_hosts` says: an address pairing codes advertise is one the node answers at.
 fn host_allowed_by_policy(
     host: &str,
     allowed_hosts: Option<&str>,
     configured: &str,
     public_origin: &str,
+    public_urls: &str,
 ) -> bool {
     if allowed_hosts
         .unwrap_or_default()
@@ -178,12 +202,22 @@ fn host_allowed_by_policy(
     configured
         .split(',')
         .chain(public_origin.split(','))
+        .chain(public_urls.split(','))
         .any(|origin| {
             Url::parse(origin.trim())
                 .ok()
                 .and_then(|url| url.host_str().map(str::to_owned))
                 .is_some_and(|name| name.eq_ignore_ascii_case(host))
         })
+}
+
+/// The host name an identity proof is bound to: the raw `Host` header's, as [`host_name`] reads it, without a trailing
+/// dot, so that it compares with a URL's hostname. Never `X-Forwarded-Host` or `Forwarded`: a page can set those.
+/// `None` without a parseable Host, and then nothing is signed.
+pub(super) fn signed_host(headers: &HeaderMap) -> Option<String> {
+    let host = host_name(headers.get(header::HOST)?.to_str().ok()?)?;
+    let host = host.trim_end_matches('.');
+    (!host.is_empty()).then(|| host.to_owned())
 }
 
 /// The lowercase host of a complete, valid `Host` header, without port or IPv6 brackets.

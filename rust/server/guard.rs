@@ -10,7 +10,9 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
 use super::refusal::{device_removed, failure};
-use super::trust::{host_allowed, local_only, origin_allowed};
+use super::trust::{
+    explicit_origin, host_allowed, host_allowlist_set, local_only, origin_allowed, signed_host,
+};
 use super::{AppState, AuthenticatedDevice};
 
 pub(super) async fn guard(
@@ -42,12 +44,21 @@ pub(super) async fn guard(
     } else {
         None
     };
-    // DNS rebinding cannot carry a device token, so a request that proves a paired device needs no Host check,
-    // unless an administrator set SIDEVOICE_ALLOWED_HOSTS (even empty): an explicit allowlist stays authoritative.
-    // The token is resolved first: an invalid or removed one still meets the Host check and the usual refusals.
-    let token_vouches = (device.is_some() || socket_device.is_some())
-        && std::env::var_os("SIDEVOICE_ALLOWED_HOSTS").is_none();
-    let host_ok = token_vouches || host_allowed(&headers);
+    let preflight_request =
+        method == Method::OPTIONS && headers.contains_key(header::ACCESS_CONTROL_REQUEST_METHOD);
+    // What may skip the Host check, the DNS-rebinding defence, unless an administrator set SIDEVOICE_ALLOWED_HOSTS
+    // (even empty): an explicit allowlist stays authoritative over all three.
+    // - A valid device token: rebinding cannot carry one. It is resolved first, so an invalid or removed one still
+    //   meets the Host check and the usual refusals. Its Origin is then checked without the same-origin grant.
+    // - The identity proof, because it signs the Host it was asked by: a page can get proofs for its own name only.
+    // - A preflight (never credentialed) from an explicitly configured Origin, never one that merely matches the Host.
+    let vouched = !host_allowlist_set()
+        && (device.is_some()
+            || socket_device.is_some()
+            || (identity_route(&method, &path) && signed_host(&headers).is_some())
+            || (preflight_request && explicit_origin(&headers)));
+    let host_accepted = host_allowed(&headers);
+    let host_ok = host_accepted || vouched;
     let auth_failed = !local
         && !removed
         && (!host_ok
@@ -76,10 +87,15 @@ pub(super) async fn guard(
             &headers,
         );
     }
+    // Past the Host check only through the bypass: whatever the route, an Origin must be explicitly configured
+    // (`origin_allowed` grants no same-origin match under such a Host), not just checked where a handler asks.
+    if !host_accepted && !origin_allowed(&headers) {
+        return failure("request.origin_invalid", StatusCode::FORBIDDEN, &headers);
+    }
     if local_only(&path) && (!local || headers.contains_key(header::ORIGIN)) {
         return failure("request.not_found", StatusCode::NOT_FOUND, &headers);
     }
-    if method == Method::OPTIONS && headers.contains_key(header::ACCESS_CONTROL_REQUEST_METHOD) {
+    if preflight_request {
         return preflight(&headers);
     }
     if protected {
@@ -124,6 +140,10 @@ pub(super) fn open_route(method: &Method, path: &str, local: bool) -> bool {
     (method == Method::GET && matches!(path, "/api/rendezvous" | "/api/device/identity"))
         || (method == Method::POST && path == "/api/device/pair")
         || (local && local_only(path))
+}
+
+fn identity_route(method: &Method, path: &str) -> bool {
+    method == Method::GET && path == "/api/device/identity"
 }
 
 /// The call socket authenticates through its subprotocol, not a header.
