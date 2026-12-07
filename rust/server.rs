@@ -54,6 +54,10 @@ pub struct AppState {
 #[derive(Clone)]
 struct AuthenticatedDevice(String);
 
+/// Marks a request that came over the same user's local channel (Unix socket or named pipe), never over TCP.
+#[derive(Clone, Copy)]
+struct LocalChannel;
+
 impl AppState {
     #[expect(
         clippy::too_many_arguments,

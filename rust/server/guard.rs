@@ -13,7 +13,7 @@ use super::refusal::{device_removed, failure};
 use super::trust::{
     explicit_origin, host_allowed, host_allowlist_set, local_only, origin_allowed, signed_host,
 };
-use super::{AppState, AuthenticatedDevice};
+use super::{AppState, AuthenticatedDevice, LocalChannel};
 
 pub(super) async fn guard(
     State((state, local)): State<(Arc<AppState>, bool)>,
@@ -88,8 +88,10 @@ pub(super) async fn guard(
         );
     }
     // Past the Host check only through the bypass: whatever the route, an Origin must be explicitly configured
-    // (`origin_allowed` grants no same-origin match under such a Host), not just checked where a handler asks.
-    if !host_accepted && !origin_allowed(&headers) {
+    // (`origin_allowed` grants no same-origin match under such a Host), not just checked where a handler asks; and
+    // a browser's own `Sec-Fetch-Site: same-origin` is refused, as it is what a rebinding page's GET carries in
+    // place of an Origin. Native clients send no Sec-Fetch headers and a configured page's are cross-site.
+    if !host_accepted && (!origin_allowed(&headers) || same_origin_fetch(&headers)) {
         return failure("request.origin_invalid", StatusCode::FORBIDDEN, &headers);
     }
     if local_only(&path) && (!local || headers.contains_key(header::ORIGIN)) {
@@ -110,12 +112,21 @@ pub(super) async fn guard(
         };
         request.extensions_mut().insert(AuthenticatedDevice(device));
     }
+    if local {
+        request.extensions_mut().insert(LocalChannel);
+    }
     let mut response = next.run(request).await;
     if pairing && response.status().is_client_error() {
         state.limits.failed_pair(peer);
     }
     cors(&mut response, &headers);
     response
+}
+
+fn same_origin_fetch(headers: &HeaderMap) -> bool {
+    headers
+        .get("sec-fetch-site")
+        .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"same-origin"))
 }
 
 fn expose_retry_after(response: &mut Response) {

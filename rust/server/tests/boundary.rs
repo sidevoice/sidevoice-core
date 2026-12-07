@@ -510,14 +510,8 @@ async fn every_route_but_the_open_ones_needs_a_device_token() {
     keys.sort();
     assert_eq!(
         keys,
-        [
-            "fingerprint",
-            "host_signature",
-            "public_key",
-            "signature",
-            "signed_host"
-        ],
-        "no machine name before a code is redeemed, only the Host it was asked by"
+        ["fingerprint", "host_signature", "public_key", "signed_host"],
+        "no machine name before a code is redeemed, only the Host it was asked by; no bare-nonce proof over TCP"
     );
     let (status, _, _) = send(
         &node.tcp(),
@@ -1647,24 +1641,29 @@ async fn under_a_foreign_host_the_identity_proof_is_bound_to_that_host_only() {
     assert!(!signed_by(&node, &bare(&nonce), signature));
 }
 
+/// R1: the bare-nonce proof is never sent over TCP, not even under an accepted Host (loopback, a LAN IP), so no
+/// relay can hand it on with the bound fields stripped; only the local channel, the desktop app's local host, gets it.
 #[tokio::test]
-async fn an_accepted_host_gets_the_bound_proof_and_the_legacy_one() {
+async fn the_bare_nonce_proof_is_on_the_local_channel_only() {
     let node = Node::new();
-    for (app, host, signed) in [
-        (node.tcp(), "127.0.0.1:10829", "127.0.0.1"),
-        (node.tcp(), "192.168.1.4:10829", "192.168.1.4"),
-        (node.socket(), "localhost", "localhost"),
+    for (app, host, signed, legacy) in [
+        (node.tcp(), "127.0.0.1:10829", "127.0.0.1", false),
+        (node.tcp(), "localhost:10829", "localhost", false),
+        (node.tcp(), "192.168.1.4:10829", "192.168.1.4", false),
+        (node.socket(), "localhost", "localhost", true),
     ] {
         let (status, body, nonce) = identity_proof(&app, &[("host", host)]).await;
         assert_eq!(status, StatusCode::OK, "{host}: {body}");
         assert_eq!(body["signed_host"], signed);
         let bound_signature = body["host_signature"].as_str().unwrap();
         assert!(signed_by(&node, &bound(signed, &nonce), bound_signature));
-        let legacy = body["signature"].as_str().unwrap();
-        assert!(
-            signed_by(&node, &bare(&nonce), legacy),
-            "the legacy proof stays where the Host check passes: {host}"
-        );
+        match body["signature"].as_str() {
+            Some(bare_signature) => {
+                assert!(legacy, "no bare-nonce proof over TCP: {host}");
+                assert!(signed_by(&node, &bare(&nonce), bare_signature));
+            }
+            None => assert!(!legacy, "the local host still gets it: {host}"),
+        }
     }
 }
 
@@ -1917,7 +1916,11 @@ async fn an_advertised_public_url_is_a_host_the_node_answers_at() {
         let host = [("host", "core.example.com")];
         let (status, body, _) = identity_proof(&node.tcp(), &host).await;
         assert_eq!(status, StatusCode::OK, "{allowlist:?}");
-        assert!(body["signature"].is_string(), "an accepted Host");
+        assert_eq!(body["signed_host"], "core.example.com", "{allowlist:?}");
+        assert!(
+            body.get("signature").is_none(),
+            "never the bare-nonce proof, which an internet relay could pass on stripped"
+        );
         let secret = code["payload"]["secret"].as_str().unwrap();
         let (status, _, body) = send(
             &node.tcp(),
@@ -1932,4 +1935,74 @@ async fn an_advertised_public_url_is_a_host_the_node_answers_at() {
         .await;
         assert_eq!(status, StatusCode::OK, "{allowlist:?}: {body}");
     }
+}
+
+/// R3: under a Host let in only by the bypass, a browser's `Sec-Fetch-Site: same-origin` is refused: it is what a
+/// rebinding page's GET carries in place of an Origin. The identity proof too, so such a page reads no fingerprint.
+#[tokio::test]
+async fn under_a_foreign_host_a_same_origin_fetch_is_refused() {
+    let node = Node::new();
+    let (_, token) = node.paired().await;
+    let authorization = bearer(&token);
+    for path in [
+        "/api/device/devices",
+        "/api/presentation/admission",
+        "/api/logs",
+    ] {
+        let headers = [
+            ("host", REBOUND),
+            ("authorization", authorization.as_str()),
+            ("sec-fetch-site", "same-origin"),
+        ];
+        let (status, _, _) = send(&node.tcp(), "GET", path, &headers, None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+    }
+    let (status, body, _) = identity_proof(
+        &node.tcp(),
+        &[("host", REBOUND), ("sec-fetch-site", "same-origin")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(body.get("public_key").is_none() && body.get("host_signature").is_none());
+    // A native client sends no Sec-Fetch header, a configured page's is cross-site, a typed address's is none.
+    for fetch in [
+        vec![],
+        vec![("sec-fetch-site", "cross-site"), ("origin", APP)],
+        vec![("sec-fetch-site", "none")],
+    ] {
+        let mut headers = vec![("host", REBOUND), ("authorization", authorization.as_str())];
+        headers.extend(fetch.iter().copied());
+        let (status, _, _) = send(&node.tcp(), "GET", "/api/device/devices", &headers, None).await;
+        assert_eq!(status, StatusCode::OK, "{fetch:?}");
+        let mut headers = vec![("host", REBOUND)];
+        headers.extend(fetch.iter().copied());
+        let (status, _, _) = identity_proof(&node.tcp(), &headers).await;
+        assert_eq!(status, StatusCode::OK, "identity {fetch:?}");
+    }
+    let (status, _, _) = send(
+        &node.tcp(),
+        "GET",
+        "/api/device/devices",
+        &[
+            ("host", "192.168.1.4:10829"),
+            ("authorization", &authorization),
+            ("sec-fetch-site", "same-origin"),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "an accepted Host keeps its same-origin pages"
+    );
+    let (status, _, _) = identity_proof(
+        &node.tcp(),
+        &[
+            ("host", "127.0.0.1:10829"),
+            ("sec-fetch-site", "same-origin"),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
 }

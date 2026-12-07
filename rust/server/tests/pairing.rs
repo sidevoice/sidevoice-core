@@ -6,7 +6,7 @@ use axum::http::{Request, StatusCode};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
-use super::support::{app_state, private_dir};
+use super::support::{app_state, private_dir, EnvHold};
 use crate::control::room::Room;
 use crate::server::limits::{Limits, AUTH_PER_PEER, PAIR_GLOBAL, PAIR_PER_PEER};
 use crate::server::router;
@@ -26,6 +26,7 @@ fn request(method: &str, path: &str, body: Body, peer: &str) -> Request<Body> {
 
 #[tokio::test]
 async fn pairing_failures_back_off_per_peer_then_recover() {
+    let _env = EnvHold::shared();
     let (_temp, dir) = private_dir();
     let room = Arc::new(Room::load(dir.clone()).unwrap());
     let mut state = app_state(&dir, room, "fixture-host");
@@ -97,6 +98,7 @@ async fn pairing_failures_back_off_per_peer_then_recover() {
 
 #[tokio::test]
 async fn pairing_global_budget_covers_rotating_peers() {
+    let _env = EnvHold::shared();
     let (_temp, dir) = private_dir();
     let room = Arc::new(Room::load(dir.clone()).unwrap());
     let state = app_state(&dir, room, "fixture-host");
@@ -129,6 +131,7 @@ async fn pairing_global_budget_covers_rotating_peers() {
 
 #[tokio::test]
 async fn failed_auth_is_limited_but_valid_devices_and_unix_are_not() {
+    let _env = EnvHold::shared();
     let (_temp, dir) = private_dir();
     let room = Arc::new(Room::load(dir.clone()).unwrap());
     let state = app_state(&dir, room, "fixture-host");
@@ -215,6 +218,7 @@ async fn failed_auth_is_limited_but_valid_devices_and_unix_are_not() {
 
 #[tokio::test]
 async fn refused_origins_use_the_failed_auth_budget() {
+    let _env = EnvHold::shared();
     let (_temp, dir) = private_dir();
     let room = Arc::new(Room::load(dir.clone()).unwrap());
     let state = app_state(&dir, room, "fixture-host");
@@ -251,6 +255,7 @@ async fn refused_origins_use_the_failed_auth_budget() {
 
 #[tokio::test]
 async fn one_time_code_redeems_over_real_router() {
+    let _env = EnvHold::shared();
     let (_temp, dir) = private_dir();
     let room = Arc::new(Room::load(dir.clone()).unwrap());
     let state = app_state(&dir, room, "fixture-host");
@@ -299,6 +304,7 @@ async fn one_time_code_redeems_over_real_router() {
 /// The protocol only grows (#112): a pairing body with fields this core does not know still redeems its code.
 #[tokio::test]
 async fn a_pairing_body_with_fields_the_core_does_not_know_still_redeems() {
+    let _env = EnvHold::shared();
     let (_temp, dir) = private_dir();
     let room = Arc::new(Room::load(dir.clone()).unwrap());
     let state = app_state(&dir, room, "fixture-host");

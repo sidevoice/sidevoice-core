@@ -18,8 +18,8 @@ use crate::log_safe::ClientId;
 
 use super::refusal::{refuse, require_origin, Handled, Refusal};
 use super::request::query;
-use super::trust::{host_allowed, signed_host};
-use super::{AppState, AuthenticatedDevice};
+use super::trust::signed_host;
+use super::{AppState, AuthenticatedDevice, LocalChannel};
 
 const MAX_FIELD: usize = 200;
 /// The most characters (not bytes) a device's new name may have.
@@ -42,7 +42,12 @@ pub(super) fn local_routes() -> Router<Arc<AppState>> {
         .route("/api/device/local", delete(unpair_local))
 }
 
-async fn identity(State(state): State<Arc<AppState>>, headers: HeaderMap, uri: Uri) -> Handled {
+async fn identity(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: Uri,
+    local: Option<Extension<LocalChannel>>,
+) -> Handled {
     require_origin(&headers)?;
     let nonce = query(&uri, "nonce").unwrap_or_default();
     if !valid_nonce(&nonce) {
@@ -62,9 +67,10 @@ async fn identity(State(state): State<Arc<AppState>>, headers: HeaderMap, uri: U
     };
     let mut proof = json!({"fingerprint": state.identity.fingerprint, "public_key": state.identity.public_key,
         "signed_host": host, "host_signature": state.identity.sign_for_host(&host, &nonce)});
-    // Deprecated: the bare-nonce proof, for clients that predate `host_signature`, only where the Host policy accepts
-    // the Host as it did before. Under any other Host it would be a signing oracle for a rebinding page.
-    if host_allowed(&headers) {
+    // Deprecated: the bare-nonce proof, only on the local channel, for the desktop app's local host, which no browser
+    // and no relay reaches. Over TCP it would be a signing oracle for whoever reaches an accepted Host, and a client
+    // that still took it could be handed it with the bound fields stripped.
+    if local.is_some() {
         proof["signature"] = json!(state.identity.sign(&nonce));
     }
     Ok(Json(proof).into_response())

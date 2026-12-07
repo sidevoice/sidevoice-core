@@ -64,8 +64,8 @@ impl NodeIdentity {
         })
     }
 
-    /// The legacy proof over the bare nonce. It says nothing about the name it was asked by, so it is given only where
-    /// the Host check passes and on the local channel; [`Self::sign_for_host`] is the proof that may go anywhere.
+    /// The legacy proof over the bare nonce. It says nothing about the name it was asked by, so it is given only on the
+    /// local channel (the desktop app's local host); [`Self::sign_for_host`] is the proof that may go anywhere.
     pub fn sign(&self, nonce: &str) -> String {
         self.signed(&format!("sidevoice-node-identity:{nonce}"))
     }
