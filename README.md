@@ -83,7 +83,7 @@ The shared models (`data_dir::models_dir`: `Models` in the program's folder of t
 |---|---|
 | `SIDEVOICE_PUBLIC_URLS` | Comma-separated additional addresses where devices can reach this machine directly; they go into pairing codes, and each one's host name is accepted in `Host`. Each must be `https://` (see Security). When bound to a network interface, the Core also includes its private IP addresses and actual port for native LAN pairing. |
 | `SIDEVOICE_TRUSTED_CLUSTER_HOSTS` | Hosts that may receive credentials over plain HTTP. Empty by default (see Security). |
-| `SIDEVOICE_ALLOWED_HOSTS`, `SIDEVOICE_ALLOWED_ORIGINS` | The Host check, against DNS rebinding. Without an explicit Host list, numeric IP addresses are accepted in `Host` for direct network access; DNS names need an allowed Host, an allowed Origin or a `SIDEVOICE_PUBLIC_URLS` entry (each grants its own host name). When `SIDEVOICE_ALLOWED_HOSTS` is unset, three requests skip the Host check, so that a device can reach the machine through a new DNS name or reverse proxy without Core configuration: one with a valid device token (a bearer header, or the call socket's token subprotocol); the identity proof, which then signs the Host it was asked by (Security); and a CORS preflight from an explicitly configured Origin. Under a Host that passed only that way, the only Origins accepted are the explicitly configured ones (the desktop app's, `VOICE_PUBLIC_ORIGIN`, `SIDEVOICE_ALLOWED_ORIGINS`), never one merely because it matches the Host; a web page served under such a name needs its origin in `SIDEVOICE_ALLOWED_ORIGINS`. Setting `SIDEVOICE_ALLOWED_HOSTS` (even empty) turns all of that off, numeric-IP acceptance too, so every address not in it fails with 421: to name an address ahead of time, prefer `SIDEVOICE_ALLOWED_ORIGINS`. Pairing and discovery (`/api/rendezvous`) always keep the Host check. |
+| `SIDEVOICE_ALLOWED_HOSTS`, `SIDEVOICE_ALLOWED_ORIGINS` | The Host check, against DNS rebinding. Without an explicit Host list, numeric IP addresses are accepted in `Host` for direct network access; DNS names need an allowed Host, an allowed Origin or a `SIDEVOICE_PUBLIC_URLS` entry (each grants its own host name). When `SIDEVOICE_ALLOWED_HOSTS` is unset, three requests skip the Host check, so that a device can reach the machine through a new DNS name or reverse proxy without Core configuration: one with a valid device token (a bearer header, or the call socket's token subprotocol); the identity proof, which then signs the Host it was asked by (Security); and a CORS preflight from an explicitly configured Origin. Under a Host that passed only that way, the only Origins accepted are the explicitly configured ones (the desktop app's, `VOICE_PUBLIC_ORIGIN`, `SIDEVOICE_ALLOWED_ORIGINS`), never one merely because it matches the Host, and a browser request marked `Sec-Fetch-Site: same-origin` is refused; a web page served under such a name needs its origin in `SIDEVOICE_ALLOWED_ORIGINS`. Setting `SIDEVOICE_ALLOWED_HOSTS` (even empty) turns all of that off, numeric-IP acceptance too, so every address not in it fails with 421: to name an address ahead of time, prefer `SIDEVOICE_ALLOWED_ORIGINS`. Pairing and discovery (`/api/rendezvous`) always keep the Host check. |
 | `SIDEVOICE_CORE_HOST`, `SIDEVOICE_CORE_PORT` | Where to listen (default `127.0.0.1:10829`). |
 
 The Connector binds the Core to all IPv4 interfaces by default. Its pairing code lists up to seven private IP
@@ -100,6 +100,29 @@ The proxy must pass on the original `Host` header. Caddy, Traefik and Nginx Prox
 identity for the host name it was asked by and reads only `Host` (`X-Forwarded-Host` and `Forwarded` are ignored, as
 a page can set them), so behind a proxy that rewrites `Host` the proof names `127.0.0.1` and the app refuses the
 address as answering under another name. The port does not matter.
+
+The proxy must also forward **only its own name**. A proxy that passes any `Host` on to the Core lets anyone on the
+internet have the proof signed for a name of their choosing (a LAN address, a look-alike domain) and relay it, as if
+they reached the Core's port directly. Caddy, Traefik and Nginx Proxy Manager route by name by default. In nginx, give
+the Sidevoice block its `server_name` and make another block the `default_server`, answering 444:
+
+```nginx
+server {
+    listen 443 ssl default_server;
+    ssl_reject_handshake on;   # or a certificate of its own
+    return 444;
+}
+
+server {
+    listen 443 ssl;
+    server_name core.example.com;
+    # ssl_certificate …
+    location / {
+        proxy_pass http://127.0.0.1:10829;
+        proxy_set_header Host $host;
+    }
+}
+```
 
 ## Security
 
@@ -123,11 +146,13 @@ address as answering under another name. The port does not matter.
   `Host` header's name: lowercase, no port, brackets or trailing dot) and `host_signature`, the machine key's
   signature over `sidevoice-node-identity-v2\n<signed_host>\n<nonce>`; a client checks it and that `signed_host` is
   the host name it connected to. Because of that binding it answers under any Host (unless
-  `SIDEVOICE_ALLOWED_HOSTS` is set): a DNS-rebinding page can only get proofs for its own name. The older
-  `signature`, over the bare nonce, is deprecated and still sent only under a Host the Host check accepts, and on
-  the local channel. No parseable `Host`, nothing signed. Any page can therefore read the machine's fingerprint and
-  public key: a stable identifier that also tells it Sidevoice is installed. First contact needs the key, so this is
-  accepted.
+  `SIDEVOICE_ALLOWED_HOSTS` is set): a DNS-rebinding page can only get proofs for its own name. A client accepts no
+  answer without both fields. The older `signature`, over the bare nonce, is deprecated and sent only on the local
+  channel (the desktop app's local host), never over TCP. No parseable `Host`, nothing signed. Under a Host let in
+  only by this binding (or a device token), a request carrying `Sec-Fetch-Site: same-origin`, as a rebinding page's
+  does, is refused, so current browsers do not hand such a page the machine's fingerprint and public key; an older
+  browser that sends no `Sec-Fetch-Site` still does, and that stable identifier tells it Sidevoice is installed.
+  First contact needs the key, so this is accepted.
 - **Network limits.** In each 60-second window the TCP listener allows 10 failed pairing attempts per peer IP and
   40 globally, or 60 failed authentication attempts per peer IP and 300 globally. Further attempts receive 429
   with `Retry-After`. It serves at most 256 concurrent HTTP or WebSocket connections. The peer is the direct TCP
