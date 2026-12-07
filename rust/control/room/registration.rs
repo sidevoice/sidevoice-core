@@ -98,9 +98,15 @@ impl Room {
         binding.renew(Declaration::parse(data));
         let actual_thread = binding.thread.clone();
         // The title it declares names the conversation only if it has no name yet: a reconnect never undoes a
-        // rename. A write that fails changes nothing the person was told; the next save writes it, and a restart
-        // before that names the conversation again at the next registration.
-        if let Some(title) = titles::declared(data) {
+        // rename. It is tidied once, here, with the harness and model the binding now has. A write that fails is
+        // not the connector's to hear about: the title stays dirty and the next save, or the next device asking
+        // for the participants, writes it.
+        let model = binding
+            .engine
+            .as_ref()
+            .and_then(|engine| engine["model"].as_str())
+            .unwrap_or_default();
+        if let Some(title) = titles::declared(data, &binding.harness, model) {
             if inner.titles.seed(&actual_thread, title) {
                 let _ = self.save(&inner);
             }

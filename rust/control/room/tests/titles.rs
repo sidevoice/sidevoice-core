@@ -6,7 +6,8 @@ use std::collections::HashSet;
 use std::os::unix::fs::PermissionsExt;
 use tokio::sync::{mpsc, watch};
 
-use super::support::pull_room;
+use super::support::{pull_room, say, BeginAtFocus};
+use crate::control::room::titles as titles_of;
 use crate::control::room::util::id;
 use crate::control::room::{ConnectorPeer, Room};
 use crate::storage::PrivateDir;
@@ -48,6 +49,20 @@ fn shown(room: &Room, thread: &str) -> Value {
         .find(|row| row["thread_id"] == thread)
         .map(|row| row["title"].clone())
         .expect("a row for the conversation")
+}
+
+/// The `title` the input row `row_id` carries to its agent.
+fn payload_title(room: &Room, row_id: &str) -> Value {
+    room.inner
+        .lock()
+        .unwrap()
+        .journal
+        .find(row_id)
+        .unwrap()
+        .payload
+        .clone()
+        .unwrap()["title"]
+        .clone()
 }
 
 fn refusal<T>(result: Result<T, crate::control::room::RoomError>) -> (u16, &'static str) {
@@ -328,19 +343,7 @@ fn every_reader_uses_the_stored_title_and_a_rename_reaches_a_call_already_on_it(
     // The text the agent is delivered carries the stored title.
     room.send_text("Hello", &sid, "t", &focus, "m1", None)
         .unwrap();
-    let payload_title = |row_id: &str| {
-        room.inner
-            .lock()
-            .unwrap()
-            .journal
-            .find(row_id)
-            .unwrap()
-            .payload
-            .clone()
-            .unwrap()["title"]
-            .clone()
-    };
-    assert_eq!(payload_title(&format!("{sid}:user-text:m1")), "Mine");
+    assert_eq!(payload_title(&room, &format!("{sid}:user-text:m1")), "Mine");
     // And the name on the reply row.
     let reply = |thread: &str, uid: &str| {
         let revision = room.snapshot(Some(&sid))["room"]["revision"]
@@ -364,4 +367,274 @@ fn every_reader_uses_the_stored_title_and_a_rename_reaches_a_call_already_on_it(
     // A conversation with no title is named by the default, in the call's language.
     room.select(&sid, "u").unwrap();
     assert_eq!(reply("u", "r2"), "Conversation u");
+}
+
+/// Format characters that draw nothing or reorder text, one of each kind the room refuses.
+const HIDDEN: [char; 15] = [
+    '\u{200B}', '\u{2060}', '\u{2061}', '\u{2063}', '\u{FEFF}', '\u{202A}', '\u{202B}', '\u{202C}',
+    '\u{202D}', '\u{202E}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}', '\u{206A}',
+];
+
+#[test]
+fn hidden_format_characters_are_refused_like_control_characters_in_renames_and_declared_titles() {
+    let (_directory, room, _) = pull_room(&["connector"]);
+    join(&room, "t", Some("Agent name"));
+    for hidden in HIDDEN {
+        // Alone it would show a blank name; inside or in front it hides or reverses what is written.
+        for title in [
+            hidden.to_string(),
+            format!("a{hidden}b"),
+            format!("{hidden}ecnanif"),
+            format!("{hidden} {hidden}"),
+        ] {
+            assert_eq!(
+                refusal(room.rename("t", &title)),
+                (400, "room.title_invalid"),
+                "{title:?}"
+            );
+        }
+        assert_eq!(shown(&room, "t"), "Agent name");
+        // A declared one names nothing, as with a control character.
+        let thread = format!("h{}", hidden as u32);
+        join(&room, &thread, Some(&format!("a{hidden}b")));
+        assert_eq!(shown(&room, &thread), format!("Conversation {thread}"));
+    }
+}
+
+#[test]
+fn joiners_and_directional_marks_stay_allowed_but_a_title_of_only_joiners_is_refused() {
+    let (_directory, room, _) = pull_room(&["connector"]);
+    join(&room, "t", None);
+    // Emoji sequences and Persian text need the joiners.
+    for title in ["👩\u{200D}💻 work", "می\u{200C}خواهم", "abc\u{200F}"] {
+        room.rename("t", title).unwrap();
+        assert_eq!(shown(&room, "t"), title);
+    }
+    for title in ["\u{200D}", "\u{200C}\u{200D}", " \u{200D} "] {
+        assert_eq!(
+            refusal(room.rename("t", title)),
+            (400, "room.title_invalid"),
+            "{title:?}"
+        );
+    }
+}
+
+#[test]
+fn a_declared_title_is_collapsed_first_and_clipped_without_splitting_a_combining_sequence() {
+    let (_directory, room, _) = pull_room(&["connector"]);
+    let x = |count: usize| "x".repeat(count);
+    let cases = [
+        // Whitespace first: 100 leading spaces are not part of the 80, and inner runs are one space.
+        (
+            "lead",
+            format!("{}Name", " ".repeat(100)),
+            "Name".to_owned(),
+        ),
+        ("runs", "  a\n\n\t b  ".to_owned(), "a b".to_owned()),
+        // 81 characters: the cut would leave an `e` without its accent.
+        ("accent", format!("{}e\u{301}", x(79)), x(79)),
+        // 80 characters whole stay whole.
+        (
+            "fits",
+            format!("{}e\u{301}", x(78)),
+            format!("{}e\u{301}", x(78)),
+        ),
+        // The cut would end on a joiner, or between a thumb and its skin tone.
+        ("family", format!("{}👩\u{200D}💻", x(78)), x(78)),
+        ("tone", format!("{}👍\u{1F3FD}", x(79)), x(79)),
+        // The cut ends at a space: it is not kept.
+        ("space", format!("{} yyyy", x(79)), x(79)),
+        // Nothing but one long cluster has nothing to keep.
+        (
+            "zalgo",
+            format!("e{}", "\u{301}".repeat(100)),
+            String::new(),
+        ),
+    ];
+    for (thread, title, expected) in cases {
+        join(&room, thread, Some(&title));
+        let want = if expected.is_empty() {
+            json!(format!("Conversation {thread}"))
+        } else {
+            json!(expected)
+        };
+        assert_eq!(shown(&room, thread), want, "{thread}");
+    }
+}
+
+#[test]
+fn an_agents_title_is_tidied_once_when_it_names_the_conversation_and_a_renamed_one_never_is() {
+    let (_directory, room, _) = pull_room(&["connector"]);
+    let declared = |title: &str, harness: &str, model: &str| {
+        titles_of::declared(&json!({"title": title}), harness, model)
+    };
+    for (title, harness, model, expected) in [
+        // What the web page used to strip from every title.
+        ("Claude: fix login", "claude", "", Some("fix login")),
+        ("fix login (Claude Code)", "claude", "", Some("fix login")),
+        ("fix login [Opus-4]", "claude", "opus-4", Some("fix login")),
+        (
+            "Plan — Opus-4 — notes",
+            "claude",
+            "opus-4",
+            Some("Plan — notes"),
+        ),
+        ("Codex - tidy up | Codex CLI", "codex", "", Some("tidy up")),
+        ("Sonnet: tidy", "fixture", "Sonnet", Some("tidy")),
+        ("fix", "unknown", "", Some("fix")),
+        // Only a whole part is a name, and a title that is all names stays whole.
+        (
+            "Refactor the Claude parser",
+            "claude",
+            "",
+            Some("Refactor the Claude parser"),
+        ),
+        ("Claude", "claude", "", Some("Claude")),
+        ("fix (a (Claude))", "claude", "", Some("fix (a)")),
+        // Quotes that wrap the whole title, with none inside.
+        ("\"fix login\"", "claude", "", Some("fix login")),
+        (
+            "\u{201C}Release notes\u{201D}",
+            "codex",
+            "",
+            Some("Release notes"),
+        ),
+        ("'it's'", "claude", "", Some("'it's'")),
+        ("\"\"", "claude", "", None),
+        // Other harnesses and models are not names here.
+        (
+            "Codex: fix login",
+            "claude",
+            "opus-4",
+            Some("Codex: fix login"),
+        ),
+        (
+            "Opus-4: fix login",
+            "claude",
+            "sonnet",
+            Some("Opus-4: fix login"),
+        ),
+    ] {
+        assert_eq!(
+            declared(title, harness, model).as_deref(),
+            expected,
+            "{title:?}"
+        );
+    }
+
+    // At registration, with the harness and model the binding has.
+    room.register(
+        "connector",
+        &json!({"thread": "m", "harness": "claude", "engine": {"model": "Opus-4"},
+            "title": "fix login (Opus-4)"}),
+    )
+    .unwrap();
+    assert_eq!(shown(&room, "m"), "fix login");
+    // What a person types is theirs, harness and model names included.
+    room.rename("m", "Claude: release notes").unwrap();
+    assert_eq!(shown(&room, "m"), "Claude: release notes");
+    room.register(
+        "connector",
+        &json!({"thread": "m", "harness": "claude", "title": "Other"}),
+    )
+    .unwrap();
+    assert_eq!(shown(&room, "m"), "Claude: release notes");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_seeded_title_that_could_not_be_written_is_written_by_the_next_poll() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("private");
+    let room = loaded(&PrivateDir::open(&path).unwrap());
+    let written = || std::fs::read_to_string(path.join("room-state.json")).unwrap_or_default();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o500)).unwrap();
+    // The connector is told nothing: the title is in memory and dirty.
+    join(&room, "t", Some("Agent name"));
+    assert!(!written().contains("Agent name"));
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    // A device asking for the participants writes it, with nothing else saved before.
+    assert_eq!(shown(&room, "t"), "Agent name");
+    assert!(written().contains("Agent name"), "{}", written());
+    // Written once: a restart keeps it and a registration after it does not undo it.
+    drop(room);
+    let room = loaded(&PrivateDir::open(&path).unwrap());
+    join(&room, "t", Some("Another"));
+    assert_eq!(shown(&room, "t"), "Agent name");
+}
+
+#[test]
+fn the_title_a_voice_turn_delivers_is_the_stored_one_even_if_the_turn_began_before_a_rename() {
+    let (_directory, room, _) = pull_room(&["connector"]);
+    room.register(
+        "connector",
+        &json!({"thread": "t", "title": "Agent name", "capabilities": {"deliver": "supported"}}),
+    )
+    .unwrap();
+    let (events, _received) = mpsc::channel(64);
+    let sid = room.join("device".into(), "en".into(), events).unwrap();
+    room.select(&sid, "t").unwrap();
+    let turn = room.begin_at_focus(&sid, "turn").unwrap();
+    room.rename("t", "Mine").unwrap();
+    // The words of a turn begun before the rename, queued after it.
+    let accepted = room.queue_voice_input(&turn, "Words").unwrap();
+    assert_eq!(
+        payload_title(&room, accepted["id"].as_str().unwrap()),
+        "Mine"
+    );
+    // And a turn begun and finished after it.
+    say(&room, &sid, "Spoken after");
+    let last = room.history(Some("t"))["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rfind(|row| row["role"] == "user")
+        .map(|row| row["id"].as_str().unwrap().to_owned())
+        .expect("a spoken row");
+    assert_eq!(payload_title(&room, &last), "Mine");
+}
+
+#[test]
+fn a_malformed_conversation_titles_loads_as_far_as_it_is_valid() {
+    let dir = tempfile::tempdir().unwrap();
+    let private = private_in(&dir);
+    let write = |titles: Value| {
+        private
+            .write_json(
+                "room-state.json",
+                &json!({"connectors": {}, "conversation_titles": titles}),
+            )
+            .unwrap()
+    };
+    // Not an object: no titles, and the room still loads.
+    for titles in [json!(["t"]), json!("t"), json!(7), Value::Null] {
+        write(titles);
+        let room = loaded(&private);
+        join(&room, "t", None);
+        assert_eq!(shown(&room, "t"), "Conversation t");
+    }
+    // An object with entries that are not titles: the good ones are kept, tidied, and the rest dropped.
+    write(json!({
+        "ok": "Kept name", "padded": "  Padded   name ", "number": 5, "null": null, "empty": "  ",
+        "long": "x".repeat(81), "bell": "a\u{7}b", "hidden": "a\u{200B}b", "bad thread!": "Orphan",
+    }));
+    let room = loaded(&private);
+    for thread in [
+        "ok", "padded", "number", "null", "empty", "long", "bell", "hidden",
+    ] {
+        join(&room, thread, None);
+    }
+    assert_eq!(shown(&room, "ok"), "Kept name");
+    assert_eq!(shown(&room, "padded"), "Padded name");
+    for thread in ["number", "null", "empty", "long", "bell", "hidden"] {
+        assert_eq!(
+            shown(&room, thread),
+            format!("Conversation {thread}"),
+            "{thread}"
+        );
+    }
+    // The next write holds only the good ones.
+    room.rename("ok", "Renamed").unwrap();
+    let state = std::fs::read_to_string(dir.path().join("private/room-state.json")).unwrap();
+    assert!(state.contains("Padded name") && !state.contains("Orphan") && !state.contains("xxxx"));
 }

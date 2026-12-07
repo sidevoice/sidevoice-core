@@ -37,6 +37,10 @@ impl Room {
         if device.is_some() && inner.shown.dirty() && self.save(inner).is_err() {
             return Err(RoomError::new(500, "room.state_save_failed"));
         }
+        // A title seeded by a registration whose write failed: written when anyone asks, though nobody waits for it.
+        if inner.titles.dirty() {
+            let _ = self.save(inner);
+        }
         let inner = &*inner;
         let current = session.and_then(|sid| inner.browsers.get(sid));
         let selected = current

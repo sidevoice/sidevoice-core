@@ -17,13 +17,26 @@ const SECRET: &str = "canary-secret-7f3a";
 const WORDS: &str = "canary words 7f3a";
 const URL: &str = "https://u:canary-pass@x/?canary-q=1";
 const THREAD: &str = "canary-thread-7f3a";
+/// A conversation's name is words a person may have written: the one its agent declares and the one it is renamed to.
+const TITLE: &str = "canary title 7f3a";
+const RENAMED: &str = "canary renamed 7f3a";
 const PANIC_DIR: &str = "SIDEVOICE_CANARY_PANIC_DIR";
 const SEED_HOME: &str = "canary-user-7f3a";
 
 fn seeds(home: &str, runtime: &[String]) -> Vec<String> {
-    let mut seeds: Vec<String> = [home, SECRET, WORDS, URL, "canary-pass", "canary-q", THREAD]
-        .map(str::to_owned)
-        .into();
+    let mut seeds: Vec<String> = [
+        home,
+        SECRET,
+        WORDS,
+        URL,
+        "canary-pass",
+        "canary-q",
+        THREAD,
+        TITLE,
+        RENAMED,
+    ]
+    .map(str::to_owned)
+    .into();
     // Values this run minted: the pairing code, the device and the resume tokens.
     seeds.extend(runtime.iter().cloned());
     // On Windows the seeded home is the real one, so its name is not ours to seed.
@@ -95,7 +108,14 @@ async fn nothing_secret_or_said_reaches_the_core_log() {
     // A call, a conversation named by the agent, a turn id that is a sentence, and a turn that is said.
     let mut browser = core.join(&token, Value::Null).await;
     let session = browser.session.clone();
-    let (mut peer, binding) = connector_with_binding(&core, "canary", THREAD).await;
+    let mut peer = Rpc::hello(&core).await;
+    let mut registered = registration("canary", THREAD);
+    registered["title"] = json!(TITLE);
+    let binding = peer.call("binding.register", registered).await;
+    let binding = binding["binding_id"]
+        .as_str()
+        .expect("a binding id")
+        .to_owned();
     let issued = peer.call("device.pairing_code", json!({})).await;
     let code = issued["payload"]["secret"].as_str().unwrap().to_owned();
     let redeemed = core
@@ -115,6 +135,25 @@ async fn nothing_secret_or_said_reaches_the_core_log() {
             .to_owned(),
     ];
     let focus = core.select(&token, &session, THREAD).await;
+    // The conversation renamed, and a rename refused: the words are in neither answer's log.
+    let renamed = core
+        .post(
+            "/api/presentation/rename",
+            json!({"thread_id": THREAD, "title": RENAMED}),
+        )
+        .token(&token)
+        .send()
+        .await;
+    assert_eq!(renamed.json()["title"], RENAMED, "{renamed:?}");
+    let refused = core
+        .post(
+            "/api/presentation/rename",
+            json!({"thread_id": THREAD, "title": format!("{RENAMED}\u{7}")}),
+        )
+        .token(&token)
+        .send()
+        .await;
+    assert_eq!(refused.status, 400, "{refused:?}");
     browser.start_turn(WORDS).await;
     browser
         .report(

@@ -155,6 +155,7 @@ impl Room {
         state["conversation_titles"] = inner.titles.state();
         self.dir.write_json("room-state.json", &state)?;
         inner.shown.saved();
+        inner.titles.saved();
         Ok(())
     }
 }
