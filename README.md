@@ -148,18 +148,21 @@ server {
   `Host` header's name: lowercase, no port, brackets or trailing dot) and `host_signature`, the machine key's
   signature over `sidevoice-node-identity-v2\n<signed_host>\n<nonce>`; a client checks it and that `signed_host` is
   the host name it connected to. Because of that binding it answers under any Host (unless
-  `SIDEVOICE_ALLOWED_HOSTS` is set): a DNS-rebinding page can only get proofs for its own name. A client accepts no
+  `SIDEVOICE_ALLOWED_HOSTS` is set), but only to a configured Origin (below): a DNS-rebinding page in a browser gets no
+  proof at all. A client accepts no
   answer without both fields. The older `signature`, over the bare nonce, is deprecated and sent only on the local
   channel (the desktop app's local host), never over TCP. No parseable `Host`, nothing signed. Under a Host let in
-  only by this binding (or by a device token), every request but the call socket's upgrade must carry an explicitly
-  configured Origin. A DNS-rebinding page's own requests never carry one: a same-origin GET sends no `Origin`, any
+  only by this binding (or by a device token), every request must carry an explicitly configured Origin; the call
+  socket's upgrade may carry none (a native client) or a configured one, never any other, which is what stops a
+  rebinding page's WebSocket. A DNS-rebinding page's own requests never carry one: a same-origin GET sends no `Origin`, any
   other request sends the page's own, unconfigured, and browsers send no `Sec-Fetch-*` headers to a plain-http name,
   so those are not relied on. In every browser such a
   page therefore gets neither the proof nor the machine's fingerprint and public key, and reads nothing with a
   stolen token. Under a Host the policy accepts (loopback, a numeric IP without an allowlist, a configured name) the
   proof still answers without an Origin, as discovery always did: a page that reaches the Core under such a Host
   (through a proxy that rewrites `Host` to loopback for any name, say) can read the fingerprint, a stable identifier
-  that tells it Sidevoice is installed. First contact needs the key, so this is accepted.
+  that tells it Sidevoice is installed, and with a stolen token every GET route. First contact needs the key, so the
+  fingerprint is accepted; such a proxy already breaks both rules of "Behind a reverse proxy".
 - **Network limits.** In each 60-second window the TCP listener allows 10 failed pairing attempts per peer IP and
   40 globally, or 60 failed authentication attempts per peer IP and 300 globally. Further attempts receive 429
   with `Retry-After`. It serves at most 256 concurrent HTTP or WebSocket connections. The peer is the direct TCP
