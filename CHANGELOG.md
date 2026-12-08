@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.21.0](https://github.com/sidevoice/sidevoice-core/compare/v0.20.0...v0.21.0) (2026-12-08)
+
+
+### Features
+
+* **room:** conversation rename ([#274](https://github.com/sidevoice/sidevoice-core/issues/274)) ([9f23852](https://github.com/sidevoice/sidevoice-core/commit/9f2385245ea160e28408afb4cd82a6b1bf331edf))
+* **server:** accept any Host on requests with a valid device token ([#272](https://github.com/sidevoice/sidevoice-core/issues/272)) ([40f7dd4](https://github.com/sidevoice/sidevoice-core/commit/40f7dd4a39338b06c51914861c9f08e6411f9e76))
+
 ## [0.20.0](https://github.com/sidevoice/sidevoice-core/compare/v0.19.0...v0.20.0) (2026-11-29)
 
 
