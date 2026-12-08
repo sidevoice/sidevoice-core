@@ -17,12 +17,30 @@ pub(super) const MAX_CHARS: usize = 80;
 const ZWNJ: char = '\u{200C}';
 const ZWJ: char = '\u{200D}';
 
-/// Format characters that draw nothing or reorder the text around them: zero-width space, word joiner and the
-/// invisible operators after it, the byte order mark, the bidirectional embeddings, overrides and isolates and the
-/// deprecated format controls that follow them. Refused like a control character. The joiners (ZWJ and ZWNJ, which
-/// Persian, Indic scripts and emoji sequences need) and the directional marks stay allowed.
+/// Characters that draw nothing, or reorder or carry text nobody sees: the soft hyphen, the Hangul fillers (conjoining
+/// and compatibility; syllables written in full never contain them), the Mongolian vowel separator, zero-width space,
+/// the bidirectional embeddings and overrides, word joiner and the invisible operators after it, the isolates and
+/// deprecated format controls, the byte order mark, the interlinear annotation marks and the tag block (which can
+/// hide text from the person and show it to the agent). Refused like a control character. The joiners (ZWJ and ZWNJ,
+/// which Persian, Indic scripts and emoji sequences need), the directional marks and the variation selectors stay
+/// allowed.
 fn hidden(c: char) -> bool {
-    matches!(c, '\u{200B}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{206F}')
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{115F}'
+            | '\u{1160}'
+            | '\u{180E}'
+            | '\u{200B}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
 }
 
 /// Whitespace runs become one space and the ends are trimmed.

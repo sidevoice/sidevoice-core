@@ -369,17 +369,46 @@ fn every_reader_uses_the_stored_title_and_a_rename_reaches_a_call_already_on_it(
     assert_eq!(reply("u", "r2"), "Conversation u");
 }
 
-/// Format characters that draw nothing or reorder text, one of each kind the room refuses.
-const HIDDEN: [char; 15] = [
-    '\u{200B}', '\u{2060}', '\u{2061}', '\u{2063}', '\u{FEFF}', '\u{202A}', '\u{202B}', '\u{202C}',
-    '\u{202D}', '\u{202E}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}', '\u{206A}',
+/// Characters that draw nothing or reorder or carry text nobody sees: each kind the room refuses, with the ends of
+/// the ranges.
+const HIDDEN: &[char] = &[
+    '\u{AD}',
+    '\u{115F}',
+    '\u{1160}',
+    '\u{180E}',
+    '\u{200B}',
+    '\u{202A}',
+    '\u{202B}',
+    '\u{202C}',
+    '\u{202D}',
+    '\u{202E}',
+    '\u{2060}',
+    '\u{2061}',
+    '\u{2063}',
+    '\u{2064}',
+    '\u{2066}',
+    '\u{2067}',
+    '\u{2068}',
+    '\u{2069}',
+    '\u{206A}',
+    '\u{206F}',
+    '\u{3164}',
+    '\u{FEFF}',
+    '\u{FFA0}',
+    '\u{FFF9}',
+    '\u{FFFA}',
+    '\u{FFFB}',
+    '\u{E0000}',
+    '\u{E0001}',
+    '\u{E0041}',
+    '\u{E007F}',
 ];
 
 #[test]
 fn hidden_format_characters_are_refused_like_control_characters_in_renames_and_declared_titles() {
     let (_directory, room, _) = pull_room(&["connector"]);
     join(&room, "t", Some("Agent name"));
-    for hidden in HIDDEN {
+    for &hidden in HIDDEN {
         // Alone it would show a blank name; inside or in front it hides or reverses what is written.
         for title in [
             hidden.to_string(),
@@ -416,6 +445,26 @@ fn joiners_and_directional_marks_stay_allowed_but_a_title_of_only_joiners_is_ref
             (400, "room.title_invalid"),
             "{title:?}"
         );
+    }
+}
+
+#[test]
+fn what_sits_next_to_the_hidden_characters_stays_allowed() {
+    let (_directory, room, _) = pull_room(&["connector"]);
+    join(&room, "t", None);
+    // Emoji presentation, an ideographic variation selector, Korean as syllables and as conjoining jamo, a letter
+    // just outside each refused range.
+    for title in [
+        "\u{2764}\u{FE0F} love",
+        "\u{845B}\u{E0100}",
+        "\u{D55C}\u{AD6D}\u{C5B4}",
+        "\u{1112}\u{1161}\u{11AB}",
+        "a\u{E0080}b",
+        "a\u{FFFC}b",
+        "\u{3163}\u{3165}",
+    ] {
+        room.rename("t", title).unwrap();
+        assert_eq!(shown(&room, "t"), title);
     }
 }
 
