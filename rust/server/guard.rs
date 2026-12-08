@@ -48,8 +48,8 @@ pub(super) async fn guard(
         method == Method::OPTIONS && headers.contains_key(header::ACCESS_CONTROL_REQUEST_METHOD);
     // What may skip the Host check, the DNS-rebinding defence, unless an administrator set SIDEVOICE_ALLOWED_HOSTS
     // (even empty): an explicit allowlist stays authoritative over all three.
-    // - A valid device token: rebinding cannot carry one. It is resolved first, so an invalid or removed one still
-    //   meets the Host check and the usual refusals. Its Origin is then checked without the same-origin grant.
+    // - A valid device token: rebinding cannot forge one. It is resolved first, so an invalid or removed one still
+    //   meets the Host check and the usual refusals.
     // - The identity proof, because it signs the Host it was asked by: a page can get proofs for its own name only.
     // - A preflight (never credentialed) from an explicitly configured Origin, never one that merely matches the Host.
     let vouched = !host_allowlist_set()
@@ -87,11 +87,16 @@ pub(super) async fn guard(
             &headers,
         );
     }
-    // Past the Host check only through the bypass: whatever the route, an Origin must be explicitly configured
-    // (`origin_allowed` grants no same-origin match under such a Host), not just checked where a handler asks; and
-    // a browser's own `Sec-Fetch-Site: same-origin` is refused, as it is what a rebinding page's GET carries in
-    // place of an Origin. Native clients send no Sec-Fetch headers and a configured page's are cross-site.
-    if !host_accepted && (!origin_allowed(&headers) || same_origin_fetch(&headers)) {
+    // Past the Host check only through the bypass (a device token, the bound identity proof, a preflight), every
+    // request but the call socket's upgrade must carry an explicitly configured Origin. A DNS-rebinding page never
+    // sends one: its same-origin GET carries none (and browsers send no Sec-Fetch-* to a plain-http name), its other
+    // requests its own name, a redirected request `null`: so in every browser such a page reads nothing here, the
+    // identity proof included. A page cannot pose as the upgrade, and a browser's WebSocket always sends an Origin,
+    // which must be configured. Native clients reach a foreign Host with a configured Origin (webviews) or over the
+    // call socket.
+    if !host_accepted
+        && (!origin_allowed(&headers) || (!socket_upgrade && !explicit_origin(&headers)))
+    {
         return failure("request.origin_invalid", StatusCode::FORBIDDEN, &headers);
     }
     if local_only(&path) && (!local || headers.contains_key(header::ORIGIN)) {
@@ -121,12 +126,6 @@ pub(super) async fn guard(
     }
     cors(&mut response, &headers);
     response
-}
-
-fn same_origin_fetch(headers: &HeaderMap) -> bool {
-    headers
-        .get("sec-fetch-site")
-        .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"same-origin"))
 }
 
 fn expose_retry_after(response: &mut Response) {

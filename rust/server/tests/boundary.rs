@@ -562,11 +562,16 @@ async fn every_route_but_the_open_ones_needs_a_device_token() {
         &[
             ("host", "attacker.example"),
             ("authorization", &authorization),
+            ("origin", APP),
         ],
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "a device token carries any Host");
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "a device token carries any Host, with a configured Origin"
+    );
 }
 
 #[tokio::test]
@@ -1473,11 +1478,19 @@ async fn a_device_token_carries_any_host_and_nothing_else_does() {
         &node.tcp(),
         "GET",
         path,
-        &[("host", REBOUND), ("authorization", &authorization)],
+        &[
+            ("host", REBOUND),
+            ("authorization", &authorization),
+            ("origin", APP),
+        ],
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "valid token, unknown DNS name");
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "valid token, unknown DNS name, configured Origin"
+    );
     for credentials in [vec![], vec![("authorization", "Bearer never-paired")]] {
         let mut headers = vec![("host", REBOUND)];
         headers.extend(credentials);
@@ -1625,7 +1638,8 @@ async fn identity_proof(app: &Router, headers: &[(&str, &str)]) -> (StatusCode, 
 #[tokio::test]
 async fn under_a_foreign_host_the_identity_proof_is_bound_to_that_host_only() {
     let node = Node::new();
-    let (status, body, nonce) = identity_proof(&node.tcp(), &[("host", REBOUND)]).await;
+    let (status, body, nonce) =
+        identity_proof(&node.tcp(), &[("host", REBOUND), ("origin", APP)]).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["signed_host"], REBOUND);
     assert!(
@@ -1682,6 +1696,8 @@ async fn the_signed_host_is_the_raw_host_name_without_port_or_trailing_dot() {
             "127.0.0.1",
         ),
     ] {
+        let mut headers = headers.clone();
+        headers.push(("origin", APP));
         let (status, body, nonce) = identity_proof(&node.tcp(), &headers).await;
         assert_eq!(status, StatusCode::OK, "{headers:?}");
         assert_eq!(body["signed_host"], signed, "{headers:?}");
@@ -1720,6 +1736,13 @@ async fn under_a_foreign_host_the_identity_proof_keeps_its_origin_check() {
             identity_proof(&node.tcp(), &[("host", REBOUND), ("origin", origin)]).await;
         assert_eq!(status, expected, "{origin}");
     }
+    let (status, body, _) = identity_proof(&node.tcp(), &[("host", REBOUND)]).await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "no Origin, as a rebinding page's own GET: no proof, no fingerprint"
+    );
+    assert!(body.get("public_key").is_none() && body.get("host_signature").is_none());
 }
 
 /// F1: a token carries the request past the Host check, but then an Origin must be one explicitly configured; one
@@ -1756,11 +1779,15 @@ async fn under_a_foreign_host_a_token_takes_only_a_configured_origin() {
             assert_eq!(allowed_origin(&answer_headers), None);
         }
     }
-    for origin in [Some(APP), Some("https://shell.example"), None] {
+    for (origin, expected) in [
+        (Some(APP), StatusCode::OK),
+        (Some("https://shell.example"), StatusCode::OK),
+        (None, StatusCode::FORBIDDEN),
+    ] {
         let mut headers = vec![("host", REBOUND), ("authorization", authorization.as_str())];
         headers.extend(origin.map(|origin| ("origin", origin)));
         let (status, _, _) = send(&node.tcp(), "GET", "/api/device/devices", &headers, None).await;
-        assert_eq!(status, StatusCode::OK, "{origin:?}");
+        assert_eq!(status, expected, "{origin:?}");
     }
     let (status, _, _) = send(
         &node.tcp(),
@@ -1937,48 +1964,66 @@ async fn an_advertised_public_url_is_a_host_the_node_answers_at() {
     }
 }
 
-/// R3: under a Host let in only by the bypass, a browser's `Sec-Fetch-Site: same-origin` is refused: it is what a
-/// rebinding page's GET carries in place of an Origin. The identity proof too, so such a page reads no fingerprint.
+/// V1: under a Host let in only by the bypass, every request but the call socket's upgrade needs an explicitly
+/// configured Origin. A rebinding page's same-origin GET sends none, and no Sec-Fetch-* either over plain http, so in
+/// every browser it reads nothing with a stolen token and gets no identity proof or fingerprint.
 #[tokio::test]
-async fn under_a_foreign_host_a_same_origin_fetch_is_refused() {
+async fn under_a_foreign_host_every_request_but_the_call_socket_needs_a_configured_origin() {
     let node = Node::new();
     let (_, token) = node.paired().await;
     let authorization = bearer(&token);
-    for path in [
-        "/api/device/devices",
-        "/api/presentation/admission",
-        "/api/logs",
-    ] {
-        let headers = [
-            ("host", REBOUND),
-            ("authorization", authorization.as_str()),
-            ("sec-fetch-site", "same-origin"),
-        ];
-        let (status, _, _) = send(&node.tcp(), "GET", path, &headers, None).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
-    }
-    let (status, body, _) = identity_proof(
-        &node.tcp(),
-        &[("host", REBOUND), ("sec-fetch-site", "same-origin")],
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert!(body.get("public_key").is_none() && body.get("host_signature").is_none());
-    // A native client sends no Sec-Fetch header, a configured page's is cross-site, a typed address's is none.
     for fetch in [
         vec![],
-        vec![("sec-fetch-site", "cross-site"), ("origin", APP)],
+        vec![("sec-fetch-site", "same-origin")],
         vec![("sec-fetch-site", "none")],
+        vec![("origin", "null")],
     ] {
-        let mut headers = vec![("host", REBOUND), ("authorization", authorization.as_str())];
-        headers.extend(fetch.iter().copied());
-        let (status, _, _) = send(&node.tcp(), "GET", "/api/device/devices", &headers, None).await;
-        assert_eq!(status, StatusCode::OK, "{fetch:?}");
+        for path in [
+            "/api/device/devices",
+            "/api/presentation/admission",
+            "/api/logs",
+        ] {
+            let mut headers = vec![("host", REBOUND), ("authorization", authorization.as_str())];
+            headers.extend(fetch.iter().copied());
+            let (status, _, _) = send(&node.tcp(), "GET", path, &headers, None).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{path} {fetch:?}");
+        }
         let mut headers = vec![("host", REBOUND)];
         headers.extend(fetch.iter().copied());
-        let (status, _, _) = identity_proof(&node.tcp(), &headers).await;
-        assert_eq!(status, StatusCode::OK, "identity {fetch:?}");
+        let (status, body, _) = identity_proof(&node.tcp(), &headers).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "identity {fetch:?}");
+        assert!(body.get("public_key").is_none() && body.get("host_signature").is_none());
     }
+    let configured = [
+        ("host", REBOUND),
+        ("authorization", authorization.as_str()),
+        ("origin", APP),
+    ];
+    let (status, _, _) = send(&node.tcp(), "GET", "/api/device/devices", &configured, None).await;
+    assert_eq!(status, StatusCode::OK, "a configured Origin passes");
+    let (status, body, _) =
+        identity_proof(&node.tcp(), &[("host", REBOUND), ("origin", APP)]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // The call socket's upgrade with a valid token passes with no Origin: the native call link sends none.
+    let offered = format!("sidevoice, sidevoice.token.{token}");
+    let (status, _, _) = send(
+        &node.tcp(),
+        "GET",
+        "/api/presentation/ws",
+        &[
+            ("host", REBOUND),
+            ("upgrade", "websocket"),
+            ("connection", "upgrade"),
+            ("sec-websocket-protocol", &offered),
+        ],
+        None,
+    )
+    .await;
+    assert!(
+        status != StatusCode::FORBIDDEN && status != StatusCode::MISDIRECTED_REQUEST,
+        "the call socket with no Origin: {status}"
+    );
+    // An accepted Host is not affected: no Origin is needed there, as before.
     let (status, _, _) = send(
         &node.tcp(),
         "GET",
@@ -1986,23 +2031,11 @@ async fn under_a_foreign_host_a_same_origin_fetch_is_refused() {
         &[
             ("host", "192.168.1.4:10829"),
             ("authorization", &authorization),
-            ("sec-fetch-site", "same-origin"),
         ],
         None,
     )
     .await;
-    assert_eq!(
-        status,
-        StatusCode::OK,
-        "an accepted Host keeps its same-origin pages"
-    );
-    let (status, _, _) = identity_proof(
-        &node.tcp(),
-        &[
-            ("host", "127.0.0.1:10829"),
-            ("sec-fetch-site", "same-origin"),
-        ],
-    )
-    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = identity_proof(&node.tcp(), &[("host", "127.0.0.1:10829")]).await;
     assert_eq!(status, StatusCode::OK);
 }

@@ -83,7 +83,7 @@ The shared models (`data_dir::models_dir`: `Models` in the program's folder of t
 |---|---|
 | `SIDEVOICE_PUBLIC_URLS` | Comma-separated additional addresses where devices can reach this machine directly; they go into pairing codes, and each one's host name is accepted in `Host`. Each must be `https://` (see Security). When bound to a network interface, the Core also includes its private IP addresses and actual port for native LAN pairing. |
 | `SIDEVOICE_TRUSTED_CLUSTER_HOSTS` | Hosts that may receive credentials over plain HTTP. Empty by default (see Security). |
-| `SIDEVOICE_ALLOWED_HOSTS`, `SIDEVOICE_ALLOWED_ORIGINS` | The Host check, against DNS rebinding. Without an explicit Host list, numeric IP addresses are accepted in `Host` for direct network access; DNS names need an allowed Host, an allowed Origin or a `SIDEVOICE_PUBLIC_URLS` entry (each grants its own host name). When `SIDEVOICE_ALLOWED_HOSTS` is unset, three requests skip the Host check, so that a device can reach the machine through a new DNS name or reverse proxy without Core configuration: one with a valid device token (a bearer header, or the call socket's token subprotocol); the identity proof, which then signs the Host it was asked by (Security); and a CORS preflight from an explicitly configured Origin. Under a Host that passed only that way, the only Origins accepted are the explicitly configured ones (the desktop app's, `VOICE_PUBLIC_ORIGIN`, `SIDEVOICE_ALLOWED_ORIGINS`), never one merely because it matches the Host, and a browser request marked `Sec-Fetch-Site: same-origin` is refused; a web page served under such a name needs its origin in `SIDEVOICE_ALLOWED_ORIGINS`. Setting `SIDEVOICE_ALLOWED_HOSTS` (even empty) turns all of that off, numeric-IP acceptance too, so every address not in it fails with 421: to name an address ahead of time, prefer `SIDEVOICE_ALLOWED_ORIGINS`. Pairing and discovery (`/api/rendezvous`) always keep the Host check. |
+| `SIDEVOICE_ALLOWED_HOSTS`, `SIDEVOICE_ALLOWED_ORIGINS` | The Host check, against DNS rebinding. Without an explicit Host list, numeric IP addresses are accepted in `Host` for direct network access; DNS names need an allowed Host, an allowed Origin or a `SIDEVOICE_PUBLIC_URLS` entry (each grants its own host name). When `SIDEVOICE_ALLOWED_HOSTS` is unset, three requests skip the Host check, so that a device can reach the machine through a new DNS name or reverse proxy without Core configuration: one with a valid device token (a bearer header, or the call socket's token subprotocol); the identity proof, which then signs the Host it was asked by (Security); and a CORS preflight from an explicitly configured Origin. Under a Host that passed only that way, every request but the call socket's upgrade must carry an explicitly configured Origin (the desktop app's, `VOICE_PUBLIC_ORIGIN`, `SIDEVOICE_ALLOWED_ORIGINS`): never one merely because it matches the Host, and none at all is refused too, so a native REST client there needs a configured Origin and a web page served under such a name needs its origin in `SIDEVOICE_ALLOWED_ORIGINS`. Setting `SIDEVOICE_ALLOWED_HOSTS` (even empty) turns all of that off, numeric-IP acceptance too, so every address not in it fails with 421: to name an address ahead of time, prefer `SIDEVOICE_ALLOWED_ORIGINS`. Pairing and discovery (`/api/rendezvous`) always keep the Host check. |
 | `SIDEVOICE_CORE_HOST`, `SIDEVOICE_CORE_PORT` | Where to listen (default `127.0.0.1:10829`). |
 
 The Connector binds the Core to all IPv4 interfaces by default. Its pairing code lists up to seven private IP
@@ -109,12 +109,14 @@ the Sidevoice block its `server_name` and make another block the `default_server
 ```nginx
 server {
     listen 443 ssl default_server;
+    listen [::]:443 ssl default_server;
     ssl_reject_handshake on;   # or a certificate of its own
     return 444;
 }
 
 server {
     listen 443 ssl;
+    listen [::]:443 ssl;
     server_name core.example.com;
     # ssl_certificate …
     location / {
@@ -149,10 +151,15 @@ server {
   `SIDEVOICE_ALLOWED_HOSTS` is set): a DNS-rebinding page can only get proofs for its own name. A client accepts no
   answer without both fields. The older `signature`, over the bare nonce, is deprecated and sent only on the local
   channel (the desktop app's local host), never over TCP. No parseable `Host`, nothing signed. Under a Host let in
-  only by this binding (or a device token), a request carrying `Sec-Fetch-Site: same-origin`, as a rebinding page's
-  does, is refused, so current browsers do not hand such a page the machine's fingerprint and public key; an older
-  browser that sends no `Sec-Fetch-Site` still does, and that stable identifier tells it Sidevoice is installed.
-  First contact needs the key, so this is accepted.
+  only by this binding (or by a device token), every request but the call socket's upgrade must carry an explicitly
+  configured Origin. A DNS-rebinding page's own requests never carry one: a same-origin GET sends no `Origin`, any
+  other request sends the page's own, unconfigured, and browsers send no `Sec-Fetch-*` headers to a plain-http name,
+  so those are not relied on. In every browser such a
+  page therefore gets neither the proof nor the machine's fingerprint and public key, and reads nothing with a
+  stolen token. Under a Host the policy accepts (loopback, a numeric IP without an allowlist, a configured name) the
+  proof still answers without an Origin, as discovery always did: a page that reaches the Core under such a Host
+  (through a proxy that rewrites `Host` to loopback for any name, say) can read the fingerprint, a stable identifier
+  that tells it Sidevoice is installed. First contact needs the key, so this is accepted.
 - **Network limits.** In each 60-second window the TCP listener allows 10 failed pairing attempts per peer IP and
   40 globally, or 60 failed authentication attempts per peer IP and 300 globally. Further attempts receive 429
   with `Retry-After`. It serves at most 256 concurrent HTTP or WebSocket connections. The peer is the direct TCP
