@@ -22,6 +22,7 @@ mod journal;
 mod latency_log;
 mod peers;
 mod shown;
+mod titles;
 mod unheard;
 mod utterances;
 
@@ -42,6 +43,7 @@ mod playback;
 mod pull;
 mod push;
 mod registration;
+mod rename;
 mod replay;
 mod reports;
 mod sessions;
@@ -68,6 +70,7 @@ use latency_log::LatencyLog;
 use notices::PendingNotice;
 use peers::Peers;
 use shown::Shown;
+use titles::Titles;
 use unheard::Unheard;
 use utterances::Utterances;
 
@@ -77,6 +80,8 @@ struct Inner {
     closed_threads: HashSet<String>,
     /// Per conversation, the devices that still show it, each with when core last saw it.
     shown: Shown,
+    /// The one title each conversation has, kept across restarts.
+    titles: Titles,
     peers: Peers,
     bindings: Bindings,
     browsers: Browsers,
@@ -114,12 +119,14 @@ impl Room {
             .map(str::to_owned)
             .collect();
         let shown = Shown::from_state(&state);
+        let titles = Titles::from_state(&state);
         let room = Self {
             inner: Mutex::new(Inner {
                 pending_store: pending::PendingStore::new(dir.clone()),
                 credentials,
                 closed_threads,
                 shown,
+                titles,
                 peers: Peers::default(),
                 bindings: Bindings::default(),
                 browsers: Browsers::default(),
@@ -145,8 +152,10 @@ impl Room {
         closed.sort();
         state["closed_threads"] = serde_json::json!(closed);
         state["conversation_devices"] = inner.shown.state();
+        state["conversation_titles"] = inner.titles.state();
         self.dir.write_json("room-state.json", &state)?;
         inner.shown.saved();
+        inner.titles.saved();
         Ok(())
     }
 }

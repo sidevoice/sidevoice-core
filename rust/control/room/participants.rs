@@ -5,7 +5,6 @@ use serde_json::{json, Value};
 
 use super::bindings::Binding;
 use super::error::RoomError;
-use super::util::default_title;
 use super::Room;
 
 impl Room {
@@ -38,15 +37,26 @@ impl Room {
         if device.is_some() && inner.shown.dirty() && self.save(inner).is_err() {
             return Err(RoomError::new(500, "room.state_save_failed"));
         }
+        // A title seeded by a registration whose write failed: written when anyone asks, though nobody waits for it.
+        if inner.titles.dirty() {
+            let _ = self.save(inner);
+        }
         let inner = &*inner;
         let current = session.and_then(|sid| inner.browsers.get(sid));
         let selected = current
             .and_then(|b| b.target.as_ref())
             .map(|t| t.thread.as_str());
         let language = current.map_or("en", |b| b.language.as_str());
-        let participants = inner.bindings.active().filter(|b| !device.is_some_and(|d| inner.shown.hidden_from(&b.thread, d))).map(|b| {
-            let host = inner.credentials.get(&b.connector).and_then(|c| c.get("host"));
-            json!({"thread_id":b.thread,"title":b.title.clone().unwrap_or_else(||default_title(&b.thread,language)),
+        let participants = inner
+            .bindings
+            .active()
+            .filter(|b| !device.is_some_and(|d| inner.shown.hidden_from(&b.thread, d)))
+            .map(|b| {
+                let host = inner
+                    .credentials
+                    .get(&b.connector)
+                    .and_then(|c| c.get("host"));
+                json!({"thread_id":b.thread,"title":inner.titles.name_of(&b.thread,language),
                 "harness":b.harness,"available":b.live,"machine":{"id":b.connector,"host":host},
                 "capabilities":b.capabilities,"engine":b.engine,"route":b.route,
                 "reach":reachability(b,language),"selected":selected==Some(b.thread.as_str()),
@@ -54,7 +64,8 @@ impl Room {
                 "unheard":inner.journal.unheard_summary(&b.thread)
                     .map_or(Value::Null, |(count,since)| json!({"count":count,"since":since})),
                 "working":inner.bindings.working(&b.thread)})
-        }).collect::<Vec<_>>();
+            })
+            .collect::<Vec<_>>();
         let mut closed_threads: Vec<_> = inner.closed_threads.iter().cloned().collect();
         closed_threads.sort();
         Ok(json!({"participants":participants,"closed_threads":closed_threads}))

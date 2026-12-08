@@ -82,6 +82,10 @@ impl Shown {
             self.dirty.set(true);
         }
     }
+    /// Whether `thread` has a record: some device has been shown it.
+    pub(super) fn knows(&self, thread: &str) -> bool {
+        self.threads.contains_key(thread)
+    }
     pub(super) fn hidden_from(&self, thread: &str, device: &str) -> bool {
         self.threads
             .get(thread)

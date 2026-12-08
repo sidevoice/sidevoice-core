@@ -21,19 +21,19 @@ const RECENT_FOCI: usize = 128;
 #[derive(Clone)]
 pub(super) struct Target {
     pub(super) thread: String,
-    pub(super) title: Option<String>,
     pub(super) binding_id: String,
 }
 impl Target {
     pub(super) fn none() -> Self {
         Self {
             thread: String::new(),
-            title: None,
             binding_id: id(),
         }
     }
-    pub(super) fn view(&self) -> Value {
-        json!({"thread_id": self.thread, "title": self.title, "binding_id": self.binding_id})
+    /// `title` is the conversation's, which the room keeps: the focus does not hold a copy that a rename would leave
+    /// behind.
+    pub(super) fn view(&self, title: Option<&str>) -> Value {
+        json!({"thread_id": self.thread, "title": title, "binding_id": self.binding_id})
     }
 }
 

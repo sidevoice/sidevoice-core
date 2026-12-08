@@ -1,4 +1,5 @@
-//! Changing which conversation a call talks to: select, leave, close and a device removing a conversation from itself.
+//! Changing which conversation a call talks to: select, leave, close and a device removing a conversation from itself;
+//! and renaming one for every device.
 
 use std::sync::Arc;
 
@@ -62,6 +63,23 @@ pub(super) async fn remove(
         let _ = peer.send("binding.close", params).await;
     }
     Ok(Json(result).into_response())
+}
+
+pub(super) async fn rename(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Handled {
+    require_origin(&headers)?;
+    let data = room_payload(&body, &headers)?;
+    let renamed = state
+        .room
+        .rename(
+            data["thread_id"].as_str().unwrap_or(""),
+            data["title"].as_str().unwrap_or(""),
+        )
+        .map_err(|error| room_refusal(error, &headers))?;
+    Ok(Json(renamed).into_response())
 }
 
 pub(super) async fn close(

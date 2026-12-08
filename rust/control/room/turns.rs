@@ -23,7 +23,6 @@ pub struct VoiceTurn {
     pub epoch: u64,
     pub thread_id: Option<String>,
     pub binding_id: Option<String>,
-    pub title: Option<String>,
     pub(super) language: String,
     /// The person cancelled it: its words, when they come, are dropped.
     pub(super) cancelled: bool,
@@ -35,7 +34,7 @@ pub struct VoiceTurn {
     pub(super) speaking_style: Option<SpeakingStyle>,
 }
 
-/// Ids and sizes only: the title and the conversation id are the person's.
+/// Ids and sizes only: the conversation id is the person's.
 impl std::fmt::Debug for VoiceTurn {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         out.debug_struct("VoiceTurn")
@@ -43,13 +42,6 @@ impl std::fmt::Debug for VoiceTurn {
             .field("revision", &self.revision)
             .field("epoch", &self.epoch)
             .field("binding_id", &self.binding_id)
-            .field(
-                "title",
-                &self
-                    .title
-                    .as_ref()
-                    .map(|title| format!("<{} chars>", title.chars().count())),
-            )
             .finish_non_exhaustive()
     }
 }
@@ -219,7 +211,6 @@ impl Inner {
             epoch: 0,
             thread_id,
             binding_id: bound.as_ref().map(|target| target.binding_id.clone()),
-            title: bound.as_ref().and_then(|target| target.title.clone()),
             language: browser.language.clone(),
             cancelled: false,
             started_ms: super::util::millis(),

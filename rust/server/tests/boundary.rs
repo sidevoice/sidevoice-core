@@ -737,6 +737,128 @@ fn a_code_says_where_the_node_answers() {
     assert_eq!(payload["host"], "fixture-host");
 }
 
+#[tokio::test]
+async fn renaming_a_conversation_wants_a_device_token_and_a_trusted_origin() {
+    use crate::control::room::ConnectorPeer;
+    let node = Node::new();
+    let (sender, _requests) = tokio::sync::mpsc::channel(4);
+    let (stop, _stopped) = tokio::sync::watch::channel(false);
+    node.state.room.attach(
+        "connector",
+        ConnectorPeer {
+            generation: "generation".to_owned(),
+            sender,
+            stop,
+        },
+    );
+    node.state
+        .room
+        .register("connector", &json!({"thread": "t", "harness": "codex"}))
+        .unwrap();
+    let (_, token) = node.paired().await;
+    let authorization = bearer(&token);
+    let rename = |title: &str, thread: &str| json!({"thread_id": thread, "title": title, "added_later": {"nested": true}});
+    let participants = || async {
+        let (_, _, answer) = send(
+            &node.tcp(),
+            "GET",
+            "/api/presentation/participants",
+            &[("origin", APP), ("authorization", &authorization)],
+            None,
+        )
+        .await;
+        answer["participants"][0]["title"].clone()
+    };
+
+    // No token, a wrong one: refused before the room is asked.
+    for credential in [None, Some("Bearer not-a-token")] {
+        let mut headers = vec![("origin", APP)];
+        if let Some(value) = credential {
+            headers.push(("authorization", value));
+        }
+        let (status, _, answer) = send(
+            &node.tcp(),
+            "POST",
+            "/api/presentation/rename",
+            &headers,
+            Some(rename("Mine", "t")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{credential:?}");
+        assert!(answer["detail"].is_string());
+    }
+    // A device's token from a page that is not trusted.
+    let (status, _, answer) = send(
+        &node.tcp(),
+        "POST",
+        "/api/presentation/rename",
+        &[
+            ("origin", "https://evil.example"),
+            ("authorization", &authorization),
+        ],
+        Some(rename("Mine", "t")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(answer["detail"].is_string());
+    assert_eq!(
+        participants().await,
+        "Conversation t",
+        "nothing was renamed"
+    );
+
+    // A paired device from a trusted page renames it, and the room's answer is its own refusal otherwise.
+    let headers = [("origin", APP), ("authorization", authorization.as_str())];
+    let (status, _, answer) = send(
+        &node.tcp(),
+        "POST",
+        "/api/presentation/rename",
+        &headers,
+        Some(rename("  A   new name ", "t")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer, json!({"status": "renamed", "title": "A new name"}));
+    assert_eq!(participants().await, "A new name");
+    let invalid = "A conversation name needs 1 to 80 characters and no control characters.";
+    for (body, expected, detail) in [
+        (rename("", "t"), StatusCode::BAD_REQUEST, invalid),
+        (
+            rename(&"x".repeat(81), "t"),
+            StatusCode::BAD_REQUEST,
+            invalid,
+        ),
+        (rename("bell\u{7}", "t"), StatusCode::BAD_REQUEST, invalid),
+        (json!({"thread_id": "t"}), StatusCode::BAD_REQUEST, invalid),
+        (
+            rename("Name", "nobody"),
+            StatusCode::NOT_FOUND,
+            "That conversation was not found.",
+        ),
+        (
+            rename("Name", ""),
+            StatusCode::BAD_REQUEST,
+            "Invalid conversation identifier.",
+        ),
+    ] {
+        let (status, _, answer) = send(
+            &node.tcp(),
+            "POST",
+            "/api/presentation/rename",
+            &headers,
+            Some(body.clone()),
+        )
+        .await;
+        assert_eq!(status, expected, "{body}");
+        assert_eq!(answer["detail"], detail, "{body}");
+    }
+    assert_eq!(
+        participants().await,
+        "A new name",
+        "refusals changed nothing"
+    );
+}
+
 // --- Desktop shell: CORS and Host ------------------------------------------------------------
 
 #[tokio::test]

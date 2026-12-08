@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 use tracing::{info, info_span, warn};
 
 use super::journal::Row;
-use super::util::{default_title, field, millis, seconds, valid_thread};
+use super::util::{field, millis, seconds, valid_thread};
 use super::utterances::{UtteranceRecord, MAX_UTTERANCES};
 use super::{Inner, Room};
 use crate::error::{refusal_code, CoreError};
@@ -253,15 +253,8 @@ impl Room {
             .filter(|language| SPEECH_LANGUAGES.contains(language));
         let asker = inner.browsers.get(sid);
         let name = inner
-            .bindings
-            .newest_active(thread)
-            .and_then(|b| b.title.clone())
-            .or_else(|| {
-                asker
-                    .and_then(|b| b.target.as_ref())
-                    .and_then(|t| t.title.clone())
-            })
-            .unwrap_or_else(|| default_title(thread, asker.map_or("en", |b| b.language.as_str())));
+            .titles
+            .name_of(thread, asker.map_or("en", |b| b.language.as_str()));
         let row_id = format!("{sid}:voice:{uid}");
         let disposition = json!({"status":status,"utterance_id":uid,"session_id":sid,"revision":revision,
             "epoch":epoch,"text_saved":true});

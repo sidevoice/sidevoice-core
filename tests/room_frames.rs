@@ -660,6 +660,33 @@ async fn every_page_message_with_fields_the_core_does_not_know_is_taken() {
             .any(|row| row["thread_id"] == THREAD),
         "{participants:?}"
     );
+    // A rename names the conversation for every device; a key the core does not know is ignored.
+    let renamed = core
+        .post(
+            "/api/presentation/rename",
+            json!({"thread_id": THREAD, "title": "  A   new name ", "future": extra}),
+        )
+        .token(&token)
+        .send()
+        .await;
+    assert_eq!(renamed.status, 200, "{renamed:?}");
+    assert_eq!(
+        renamed.json(),
+        json!({"status": "renamed", "title": "A new name"})
+    );
+    let participants = core
+        .get("/api/presentation/participants")
+        .token(&token)
+        .send()
+        .await;
+    assert!(
+        participants.json()["participants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["thread_id"] == THREAD && row["title"] == "A new name"),
+        "{participants:?}"
+    );
     let latency = core
         .get(&format!(
             "/api/presentation/latency?session_id={session}&added_later=1"

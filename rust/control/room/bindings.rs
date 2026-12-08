@@ -11,7 +11,6 @@ pub(super) struct Binding {
     pub(super) connector: String,
     pub(super) thread: String,
     pub(super) harness: String,
-    pub(super) title: Option<String>,
     pub(super) created: u64,
     pub(super) active: bool,
     pub(super) live: bool,
@@ -27,7 +26,6 @@ impl Binding {
             connector: connector.into(),
             thread: thread.into(),
             harness: String::new(),
-            title: None,
             created: seconds(),
             active: true,
             live: true,
@@ -38,15 +36,12 @@ impl Binding {
         }
     }
     /// Take a fresh registration: the binding is active and live again, and what the connector
-    /// declared replaces what it declared before, except that an absent title, inbound report
-    /// or engine keeps the previous one.
+    /// declared replaces what it declared before, except that an absent inbound report or engine
+    /// keeps the previous one. The title is not the binding's: the room keeps one per conversation.
     pub(super) fn renew(&mut self, declared: Declaration) {
         self.harness = declared.harness;
         self.active = true;
         self.live = true;
-        if declared.title.is_some() {
-            self.title = declared.title;
-        }
         if declared.inbound.is_some() {
             self.inbound = declared.inbound;
         }
@@ -60,9 +55,10 @@ impl Binding {
         self.active = false;
         self.live = false;
     }
-    pub(super) fn view(&self) -> Value {
+    /// `title` is the conversation's, which the room keeps.
+    pub(super) fn view(&self, title: Option<&str>) -> Value {
         json!({"id": self.id, "connector": self.connector, "thread": self.thread,
-        "harness": self.harness, "title": self.title, "created": self.created, "active": self.active as u8,
+        "harness": self.harness, "title": title, "created": self.created, "active": self.active as u8,
         "inbound": self.inbound, "capabilities": self.capabilities, "engine": self.engine, "route": self.route,
         "connected": self.live})
     }

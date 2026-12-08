@@ -21,7 +21,6 @@ const ROUTES: [&str; 4] = [
 /// The descriptive part of a registration, already clipped and normalised.
 pub(super) struct Declaration {
     pub(super) harness: String,
-    pub(super) title: Option<String>,
     pub(super) inbound: Option<Value>,
     pub(super) capabilities: Value,
     pub(super) engine: Option<Value>,
@@ -39,11 +38,6 @@ impl Declaration {
                 .chars()
                 .take(40)
                 .collect(),
-            title: data
-                .get("title")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(|s| s.chars().take(200).collect()),
             inbound: data.get("inbound").filter(|v| v.is_object()).cloned(),
             capabilities: capabilities(data.get("capabilities"), data.get("experimental")),
             engine: engine(data.get("engine")),
