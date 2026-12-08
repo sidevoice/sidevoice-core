@@ -10,8 +10,10 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
 use super::refusal::{device_removed, failure};
-use super::trust::{host_allowed, local_only, origin_allowed};
-use super::{AppState, AuthenticatedDevice};
+use super::trust::{
+    explicit_origin, host_allowed, host_allowlist_set, local_only, origin_allowed, signed_host,
+};
+use super::{AppState, AuthenticatedDevice, LocalChannel};
 
 pub(super) async fn guard(
     State((state, local)): State<(Arc<AppState>, bool)>,
@@ -37,15 +39,32 @@ pub(super) async fn guard(
     let removed = protected
         && device.is_none()
         && bearer_token(&headers).is_some_and(|token| state.token_removed(token));
+    let socket_device = if socket_upgrade {
+        socket_token(&headers).and_then(|token| state.authenticate_token(token))
+    } else {
+        None
+    };
+    let preflight_request =
+        method == Method::OPTIONS && headers.contains_key(header::ACCESS_CONTROL_REQUEST_METHOD);
+    // What may skip the Host check, the DNS-rebinding defence, unless an administrator set SIDEVOICE_ALLOWED_HOSTS
+    // (even empty): an explicit allowlist stays authoritative over all three.
+    // - A valid device token: rebinding cannot forge one. It is resolved first, so an invalid or removed one still
+    //   meets the Host check and the usual refusals.
+    // - The identity proof, because it signs the Host it was asked by: a page can get proofs for its own name only.
+    // - A preflight (never credentialed) from an explicitly configured Origin, never one that merely matches the Host.
+    let vouched = !host_allowlist_set()
+        && (device.is_some()
+            || socket_device.is_some()
+            || (identity_route(&method, &path) && signed_host(&headers).is_some())
+            || (preflight_request && explicit_origin(&headers)));
+    let host_accepted = host_allowed(&headers);
+    let host_ok = host_accepted || vouched;
     let auth_failed = !local
         && !removed
-        && (!host_allowed(&headers)
+        && (!host_ok
             || !origin_allowed(&headers)
             || (protected && device.is_none())
-            || (socket_upgrade
-                && socket_token(&headers)
-                    .and_then(|token| state.authenticate_token(token))
-                    .is_none()));
+            || (socket_upgrade && socket_device.is_none()));
     if pairing {
         if let Some(mut response) = state.limits.check_pair(peer, &headers) {
             cors(&mut response, &headers);
@@ -61,17 +80,29 @@ pub(super) async fn guard(
         }
         state.limits.failed_auth(peer);
     }
-    if !host_allowed(&headers) {
+    if !host_ok {
         return failure(
             "request.host_invalid",
             StatusCode::MISDIRECTED_REQUEST,
             &headers,
         );
     }
+    // Past the Host check only through the bypass (a device token, the bound identity proof, a preflight), every
+    // request but the call socket's upgrade must carry an explicitly configured Origin. A DNS-rebinding page never
+    // sends one: its same-origin GET carries none (and browsers send no Sec-Fetch-* to a plain-http name), its other
+    // requests its own name, a redirected request `null`: so in every browser such a page reads nothing here, the
+    // identity proof included. A page cannot pose as the upgrade, and a browser's WebSocket always sends an Origin,
+    // which must be configured. Native clients reach a foreign Host with a configured Origin (webviews) or over the
+    // call socket.
+    if !host_accepted
+        && (!origin_allowed(&headers) || (!socket_upgrade && !explicit_origin(&headers)))
+    {
+        return failure("request.origin_invalid", StatusCode::FORBIDDEN, &headers);
+    }
     if local_only(&path) && (!local || headers.contains_key(header::ORIGIN)) {
         return failure("request.not_found", StatusCode::NOT_FOUND, &headers);
     }
-    if method == Method::OPTIONS && headers.contains_key(header::ACCESS_CONTROL_REQUEST_METHOD) {
+    if preflight_request {
         return preflight(&headers);
     }
     if protected {
@@ -85,6 +116,9 @@ pub(super) async fn guard(
             return response;
         };
         request.extensions_mut().insert(AuthenticatedDevice(device));
+    }
+    if local {
+        request.extensions_mut().insert(LocalChannel);
     }
     let mut response = next.run(request).await;
     if pairing && response.status().is_client_error() {
@@ -116,6 +150,10 @@ pub(super) fn open_route(method: &Method, path: &str, local: bool) -> bool {
     (method == Method::GET && matches!(path, "/api/rendezvous" | "/api/device/identity"))
         || (method == Method::POST && path == "/api/device/pair")
         || (local && local_only(path))
+}
+
+fn identity_route(method: &Method, path: &str) -> bool {
+    method == Method::GET && path == "/api/device/identity"
 }
 
 /// The call socket authenticates through its subprotocol, not a header.

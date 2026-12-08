@@ -64,8 +64,20 @@ impl NodeIdentity {
         })
     }
 
+    /// The legacy proof over the bare nonce. It says nothing about the name it was asked by, so it is given only on the
+    /// local channel (the desktop app's local host); [`Self::sign_for_host`] is the proof that may go anywhere.
     pub fn sign(&self, nonce: &str) -> String {
-        let payload = format!("sidevoice-node-identity:{nonce}");
+        self.signed(&format!("sidevoice-node-identity:{nonce}"))
+    }
+
+    /// The proof bound to the host name it was asked by: a page can make the node sign only for its own name, never for
+    /// an address a device typed. `host` is a parsed Host name (no newline can occur) and `nonce` is base64url, so the
+    /// encoding is unambiguous.
+    pub fn sign_for_host(&self, host: &str, nonce: &str) -> String {
+        self.signed(&format!("sidevoice-node-identity-v2\n{host}\n{nonce}"))
+    }
+
+    fn signed(&self, payload: &str) -> String {
         let signature: Signature = self.signing.sign(payload.as_bytes());
         URL_SAFE_NO_PAD.encode(signature.to_bytes())
     }

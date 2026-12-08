@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message as Frame};
 use tower::ServiceExt;
 
-use super::support::{app_state, private_dir};
+use super::support::{app_state, private_dir, EnvHold};
 use crate::control::room::Room;
 use crate::server::call::Reattach;
 use crate::server::guard::open_route;
@@ -52,6 +52,7 @@ fn only_discovery_and_device_pairing_need_no_token() {
 
 #[tokio::test]
 async fn foreign_origins_are_refused_by_host_agents() {
+    let _env = EnvHold::shared();
     let (_temp, state, token) = paired();
     let app = router(state, false);
     let request = |method: &str, uri: &str, body: Body| {
@@ -153,6 +154,7 @@ async fn next_session(socket: &mut CallSocket) -> Value {
 
 #[tokio::test]
 async fn resumed_hello_applies_output_off_before_new_publication() {
+    let _env = EnvHold::shared();
     let (_temp, state, token) = paired();
     let mut first = call_socket_client(state.clone(), &token).await;
     hello(&mut first, json!({"speech":{"on":true}})).await;
@@ -187,6 +189,7 @@ async fn resumed_hello_applies_output_off_before_new_publication() {
 
 #[tokio::test]
 async fn resumed_hello_applies_output_on_before_new_publication() {
+    let _env = EnvHold::shared();
     let (_temp, state, token) = paired();
     let mut first = call_socket_client(state.clone(), &token).await;
     hello(
@@ -224,6 +227,7 @@ async fn resumed_hello_applies_output_on_before_new_publication() {
 
 #[tokio::test]
 async fn a_full_room_is_said_right_after_the_hello() {
+    let _env = EnvHold::shared();
     let (_temp, state, token) = paired();
     let _held = fill_room(&state);
     let mut socket = call_socket_client(state, &token).await;
@@ -252,6 +256,7 @@ async fn a_full_room_is_said_right_after_the_hello() {
 
 #[tokio::test]
 async fn a_returning_page_takes_its_call_back_once_even_in_a_full_room() {
+    let _env = EnvHold::shared();
     let (_temp, state, token) = paired();
     let device = state.authenticate_token(&token).unwrap();
     let _held = fill_room(&state);
@@ -293,6 +298,7 @@ async fn a_returning_page_takes_its_call_back_once_even_in_a_full_room() {
 
 #[tokio::test]
 async fn another_device_cannot_take_a_call_over() {
+    let _env = EnvHold::shared();
     let (_temp, state, token) = paired();
     let _held = fill_room(&state);
     let (attach, mut parked) = tokio::sync::mpsc::channel::<Reattach>(1);
@@ -320,6 +326,7 @@ async fn another_device_cannot_take_a_call_over() {
 
 #[tokio::test]
 async fn no_hello_in_time_goes_on_with_the_default_settings() {
+    let _env = EnvHold::shared();
     let (_temp, state, token) = paired();
     let mut socket = call_socket_client(state, &token).await;
     let first = tokio::time::timeout(std::time::Duration::from_secs(20), socket.next())
