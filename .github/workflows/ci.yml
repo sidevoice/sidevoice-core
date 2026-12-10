@@ -70,7 +70,9 @@ jobs:
         if: runner.os == 'Windows'
         run: cargo test --locked -p sidevoice-platform --all-features removal::tests::windows_short_name_cannot_authorize_an_unlisted_long_name -- --exact --nocapture
       - run: cargo test --locked --manifest-path xtask/Cargo.toml
-      - run: cargo xtask dist
+      # The two halves the release runs, with nothing between them here (release.yml signs the Windows binary there).
+      - run: cargo xtask dist build
+      - run: cargo xtask dist package
       # The Linux archive on the oldest distribution it supports (glibc floor, xtask/src/glibc.rs).
       - if: runner.os == 'Linux'
         run: cargo xtask verify-floor native/sidevoice-core-${{ matrix.target }}.tar.zst
