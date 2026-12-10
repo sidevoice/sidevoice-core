@@ -3,15 +3,19 @@
 //! On Linux the binary is linked against glibc [`glibc::FLOOR`] (`cargo zigbuild`, zig's glibc stubs), not against
 //! the build machine's, and needs no library beyond the system's; the inventory records the floor and `verify` checks
 //! nothing in the archive needs a newer glibc.
+//!
+//! `dist build` and `dist package` are its two halves, so that the release workflow can sign the Windows binary between
+//! them (Authenticode, RELEASING.md): `package` never builds, it takes the binary the build left in `target/` as it is,
+//! so everything it computes (the inventory, the archive and its digest) is over the signed binary.
 
 use std::env;
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::json;
-use sidevoice_platform::target;
+use sidevoice_platform::target::{self, ReleaseTarget};
 
 use crate::debug_files;
 use crate::glibc;
@@ -22,20 +26,28 @@ use crate::util::*;
 use crate::verify::verify;
 use crate::{Result, ENTRYPOINT_STEM, KIND, ROOT_NAME};
 
+/// `cargo xtask dist`: [`build`], then [`package`].
 pub(crate) fn dist() -> Result<()> {
+    build()?;
+    package()
+}
+
+/// Where the build leaves the release binary of `target`.
+fn built_dir(repo: &Path, target: &ReleaseTarget) -> PathBuf {
+    if target.os == "linux" {
+        repo.join("target").join(target.triple).join("release")
+    } else {
+        repo.join("target/release")
+    }
+}
+
+/// `cargo xtask dist build`: the release binary for this host, left in [`built_dir`].
+pub(crate) fn build() -> Result<()> {
     let repo = repo();
     let target = target::build_target().ok_or("unsupported build target")?;
-    let source_sha = git(&["rev-parse", "HEAD"])?;
-    let epoch: u64 = git(&["show", "-s", "--format=%ct", "HEAD"])?
-        .parse()
-        .map_err(|_| "commit time")?;
     let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    let linux = target.os == "linux";
-    let windows = target.os == "windows";
-    let entrypoint = target.exe_name(ENTRYPOINT_STEM);
     let mut build = Command::new(&cargo);
-    let built = if linux {
-        let triple = target.triple;
+    if target.os == "linux" {
         build
             .args([
                 "zigbuild",
@@ -44,12 +56,10 @@ pub(crate) fn dist() -> Result<()> {
                 "--bin",
                 "sidevoice-core",
             ])
-            .args(["--target", &format!("{triple}.{}", glibc::FLOOR)]);
-        repo.join("target").join(triple).join("release")
+            .args(["--target", &format!("{}.{}", target.triple, glibc::FLOOR)]);
     } else {
         build.args(["build", "--locked", "--release", "--bin", "sidevoice-core"]);
-        repo.join("target/release")
-    };
+    }
     // Paths of this machine out of the panic locations and the debug files (remap.rs).
     let status = build
         .args(remap::cargo_args(&repo, &repo)?)
@@ -59,6 +69,22 @@ pub(crate) fn dist() -> Result<()> {
     if !status.success() {
         return Err("cargo build failed".into());
     }
+    Ok(())
+}
+
+/// `cargo xtask dist package`: the binary [`build`] left, as it is now (signed, on a signed run), packaged as the archive
+/// and verified.
+pub(crate) fn package() -> Result<()> {
+    let repo = repo();
+    let target = target::build_target().ok_or("unsupported build target")?;
+    let source_sha = git(&["rev-parse", "HEAD"])?;
+    let epoch: u64 = git(&["show", "-s", "--format=%ct", "HEAD"])?
+        .parse()
+        .map_err(|_| "commit time")?;
+    let linux = target.os == "linux";
+    let windows = target.os == "windows";
+    let entrypoint = target.exe_name(ENTRYPOINT_STEM);
+    let built = built_dir(&repo, target);
 
     let work = TempDir::new("sidevoice-dist")?;
     let stage = work.0.join(ROOT_NAME);

@@ -1,9 +1,9 @@
 name: release
 
 # Merging is publishing. Every push to main replaces the `nightly` pre-release; release-please.yml calls this with
-# the vX.Y.Z tag it created. Per target: the tests, then `cargo xtask dist` (release binary, relocatable archive,
-# verified by starting the core from it; on Linux `cargo xtask verify-floor` starts it again on the oldest distribution
-# it supports). Then `cargo xtask manifest`, one attestation over every asset, and
+# the vX.Y.Z tag it created. Per target: the tests, then `cargo xtask dist build` (release binary), on Windows from main
+# its Authenticode signature, then `cargo xtask dist package` (relocatable archive, verified by starting the core from
+# it; on Linux `cargo xtask verify-floor` starts it again on the oldest distribution it supports). Then `cargo xtask manifest`, one attestation over every asset, and
 # `cargo xtask publish` (attach, read back, verify, publish). RELEASING.md.
 on:
   push:
@@ -45,6 +45,18 @@ jobs:
   dist:
     name: Test and package (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
+    # `id-token: write` is for the Windows signature alone (azure/login, OIDC, no secret); the other targets never ask
+    # for a token. A call from release-please.yml gets it because the calling job grants it.
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      # Whether this run signs the Windows binary (RELEASING.md, "Windows code signing"). Only from main: the federated
+      # credential of the Azure identity trusts `repo:…/sidevoice-core@…:ref:refs/heads/main` and nothing else.
+      # `github.ref` is `refs/heads/main` on a push to main (the nightly), on release-please's call (a called workflow
+      # takes its caller's ref, whatever `tag` it builds) and on a dispatch from main; the `tag` input plays no part,
+      # so a nightly signs exactly as a versioned release does. Any other ref builds unsigned and never logs in.
+      SIGN_WINDOWS: ${{ matrix.target == 'windows-x86_64' && github.ref == 'refs/heads/main' }}
     strategy:
       fail-fast: true
       matrix:
@@ -63,10 +75,82 @@ jobs:
       - run: cargo test --locked --workspace --all-features
       # Crash reports (rust/crash.rs): the DSN is baked into the binary at build time from the organisation's variable
       # `SENTRY_DSN`; this workflow builds nightlies and releases only (a pull request builds without one and sends nothing).
-      - name: Package
+      - name: Build
         env:
           SIDEVOICE_SENTRY_DSN: ${{ vars.SENTRY_DSN }}
-        run: cargo xtask dist
+        run: cargo xtask dist build
+      # Windows: Authenticode on the binary as built, before anything is staged, hashed or archived: `dist package`
+      # copies it as it is, so the archive's inventory, its digest, the manifest, SHA256SUMS and the attestation are all
+      # over the signed binary. The PDB the Sentry step uploads is untouched by the signature. Logged in right before
+      # signing, so the Azure token is fresh.
+      - name: Log in to Azure (Windows signing)
+        if: env.SIGN_WINDOWS == 'true'
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          # The user-assigned identity `sidevoice-release-signing` (sidevoice/infrastructure, `module.signing`, output
+          # `release_signing`); identifiers, not secrets.
+          client-id: aafe5322-2e13-43b3-9863-66eabb4cc309
+          tenant-id: 20fe4565-1de7-4c5d-916b-f0a9edd03ccc
+          subscription-id: 37dc461b-766d-43d1-b5ba-3deee9d47f5f
+      - name: Sign the Windows binary
+        if: env.SIGN_WINDOWS == 'true'
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: https://neu.codesigning.azure.net/
+          signing-account-name: Sidevoice
+          certificate-profile-name: sidevoice-public-trust
+          # Every .exe and .dll the archive ships: today the core alone (the verification below fails on any other one
+          # left unsigned).
+          files: ${{ github.workspace }}\target\release\sidevoice-core.exe
+          file-digest: SHA256
+          # The certificates live three days: without the timestamp the signature would expire with them.
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          # The Azure CLI session azure/login opened, nothing else.
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-cli-credential: false
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+      - name: Package
+        run: cargo xtask dist package
+      # The signature as shipped: every .exe and .dll unpacked from the final archive must verify (`signtool verify /pa`),
+      # be timestamped, and carry the validated organisation as signer. An unsigned file fails the release.
+      - name: Verify the Windows signature in the archive
+        if: env.SIGN_WINDOWS == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = Get-Item native/sidevoice-core-${{ matrix.target }}.tar.zst
+          $work = Join-Path $env:RUNNER_TEMP 'signature-check'
+          Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory $work | Out-Null
+          zstd -q -d -f $archive.FullName -o (Join-Path $work 'archive.tar')
+          if ($LASTEXITCODE -ne 0) { throw "zstd failed" }
+          # Windows' own bsdtar: Git's GNU tar, should it come first on the PATH, reads `D:\…` as a remote host.
+          & "$env:SystemRoot\System32\tar.exe" -xf (Join-Path $work 'archive.tar') -C $work
+          if ($LASTEXITCODE -ne 0) { throw "tar failed" }
+          $files = @(Get-ChildItem -Path $work -Recurse -File -Include *.exe, *.dll)
+          if ($files.Count -eq 0) { throw "no .exe or .dll in $($archive.Name)" }
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
+            Sort-Object { [version]$_.Directory.Parent.Name } | Select-Object -Last 1
+          if (-not $signtool) { throw "signtool.exe not found" }
+          foreach ($file in $files) {
+            & $signtool.FullName verify /pa /v $file.FullName
+            if ($LASTEXITCODE -ne 0) { throw "signtool verify failed: $($file.Name)" }
+            $signature = Get-AuthenticodeSignature $file.FullName
+            if ($signature.Status -ne 'Valid') { throw "$($file.Name): signature $($signature.Status)" }
+            if ($signature.SignerCertificate.Subject -notlike '*Twentynine Tech*') {
+              throw "$($file.Name): unexpected signer $($signature.SignerCertificate.Subject)"
+            }
+            if (-not $signature.TimeStamperCertificate) { throw "$($file.Name): not timestamped" }
+            "$($file.Name): signed by $($signature.SignerCertificate.Subject)"
+          }
       # The Linux archive on the oldest distribution it supports (glibc floor, xtask/src/glibc.rs).
       - if: runner.os == 'Linux'
         run: cargo xtask verify-floor native/sidevoice-core-${{ matrix.target }}.tar.zst

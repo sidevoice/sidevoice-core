@@ -20,12 +20,12 @@ into `xtask/Cargo.lock` on the release PR's branch (a commit made through the Gi
 
 | Act | Who | What happens |
 |---|---|---|
-| Open / update a PR | anyone | `ci`: format and Clippy, then on every target the tests and the release packaging (`cargo xtask dist`), publishing nothing. **PR title is a conventional commit**. |
+| Open / update a PR | anyone | `ci`: format and Clippy, then on every target the tests and the release packaging (`cargo xtask dist build`, then `dist package`), publishing nothing. **PR title is a conventional commit**. |
 | Squash-merge into `main` | reviewer | The PR title becomes the commit. `release` runs: per target it runs the tests, builds and packages the native core; then it attests the assets, attaches them to the `nightly` pre-release, reads them back, verifies them and publishes. release-please opens or updates the **release PR** ("chore(main): release X.Y.Z"). |
 | Merge the release PR | a maintainer | **This is the release.** release-please tags `vX.Y.Z` and creates a draft GitHub Release whose notes are that version's changelog; `release` runs from the tag, attaches and verifies the assets, and publishes the Release. |
 
 The tests are part of the build: an asset is only produced on a target where the whole suite passed. Everything
-besides the GitHub steps is code in `xtask/` (`cargo xtask dist | verify | verify-floor | manifest | publish`): run `cargo xtask dist` on a machine to get that machine's archive, built, packaged and verified exactly as
+besides the GitHub steps is code in `xtask/` (`cargo xtask dist [build | package] | verify | verify-floor | manifest | publish`): run `cargo xtask dist` on a machine to get that machine's archive, built, packaged and verified exactly as
 the release one. A pull request already runs that packaging on every target. On Windows `dist` needs `zstd` on the `PATH` (CI installs it). On Linux `dist` needs
 [zig](https://ziglang.org), [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild) and `readelf` on
 the `PATH` (CI installs the zig and cargo-zigbuild pinned in `.github/actions/setup`), and `cargo xtask verify-floor
@@ -53,10 +53,26 @@ did not start on Debian 12 or Ubuntu 22.04. The floor is fixed in `xtask/src/gli
 Raising or lowering the floor is a change of `FLOOR` and `FLOOR_IMAGE` together. Musl-based systems (Alpine) are not
 supported.
 
+## Windows code signing
+
+`release.yml` signs `sidevoice-core.exe` with Azure Artifact Signing (account `Sidevoice`, Public Trust profile
+`sidevoice-public-trust`, signer Twentynine Tech; RFC 3161 timestamp, SHA-256), between `cargo xtask dist build` and
+`cargo xtask dist package`. `package` never builds: it copies the binary as it is, so the archive's inventory, its digest,
+the manifest, `SHA256SUMS` and the attestation are all over the signed binary (the PDB Sentry gets is unaffected). The job
+then unpacks the final archive and fails unless every `.exe` and `.dll` in it passes `signtool verify /pa`, is
+timestamped and names Twentynine Tech as signer.
+
+It logs in with `azure/login` over OIDC, no secret, as the user-assigned identity `sidevoice-release-signing`
+(sidevoice/infrastructure, `module.signing`), whose federated credential trusts this repository's `refs/heads/main` only.
+So it signs exactly when `github.ref` is `refs/heads/main`: the nightly, release-please's call (a called workflow runs
+with its caller's ref; `release-please.yml` grants `id-token: write`) and a dispatch from main, by the same steps
+whatever `tag` is built, so every nightly proves the release path. A dispatch from any other ref builds unsigned and
+never logs in. A pull request runs `dist build` and `dist package` with nothing between them.
+
 ## Crash reports
 
 The core sends its own crash reports to Sentry (README, "Security"; `rust/crash.rs`). Only the release and nightly builds can:
-`release.yml` gives `cargo xtask dist` the organisation's variable `SENTRY_DSN` as `SIDEVOICE_SENTRY_DSN`, which the build
+`release.yml` gives `cargo xtask dist build` the organisation's variable `SENTRY_DSN` as `SIDEVOICE_SENTRY_DSN`, which the build
 bakes in (`option_env!`); a pull request, a local build and `cargo test` have none, and a build without a DSN sends
 nothing. `vars` need no passing to a called workflow, but a secret does: `release-please.yml` hands `SENTRY_AUTH_TOKEN` to
 `release.yml` by name (declared under `workflow_call.secrets`, never `secrets: inherit`). The token needs only
@@ -82,7 +98,8 @@ finalises it. The workflow checks out without persisting credentials.
   The Windows one is built natively with MSVC and the C runtime linked statically (`.cargo/config.toml`), so it needs
   no Visual C++ Redistributable: `dist` and `verify` fail a binary that imports any DLL outside a fixed baseline of
   Windows system libraries (`xtask/src/libraries.rs`). Its inventory names `bin/sidevoice-core.exe` as the
-  `entrypoint`. It is not signed (Authenticode) and there is no installer: the archive is the whole Windows
+  `entrypoint`. Its `sidevoice-core.exe` is Authenticode-signed on nightlies and releases (see
+  [Windows code signing](#windows-code-signing)), and there is no installer: the archive is the whole Windows
   distribution, which the connector bundles. Nothing else is published per target (no wheel or package), so Windows
   needs nothing more here.
   A failure on any target (Windows included) blocks the whole release: the connector pins one core version and needs every

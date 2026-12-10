@@ -74,6 +74,9 @@ jobs:
     name: Release assets
     needs: release-please
     if: needs.release-please.outputs.release_created == 'true'
+    # The ceiling of every job in release.yml: a called workflow cannot exceed what its caller grants. `id-token: write`
+    # serves both the attestation and the Windows signature (azure/login, OIDC), so a release signs exactly as the
+    # nightly does; this run's ref, refs/heads/main, is the one the Azure identity trusts.
     permissions:
       contents: write
       attestations: write
