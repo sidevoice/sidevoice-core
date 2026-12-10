@@ -69,6 +69,13 @@ with its caller's ref; `release-please.yml` grants `id-token: write`) and a disp
 whatever `tag` is built, so every nightly proves the release path. A dispatch from any other ref builds unsigned and
 never logs in. A pull request runs `dist build` and `dist package` with nothing between them.
 
+The ref a run executes from is not enough on its own, since a dispatch names the `tag` to build. Before any of this
+repository's code runs, the workflow's first job (`ref`, inline shell over the GitHub API, no checkout) resolves the
+commit every other job checks out: on a push, the commit pushed to main; with a `tag`, the commit of a `vX.Y.Z` tag
+that main already contains. Any other tag, branch or commit fails the run, and the jobs check out the resolved SHA,
+never the tag's name. So a signed binary is always built from a commit on `main`; anyone who can push to `main`, merge
+there or create a `vX.Y.Z` tag on one of its commits can still get it signed.
+
 ## Crash reports
 
 The core sends its own crash reports to Sentry (README, "Security"; `rust/crash.rs`). Only the release and nightly builds can:
