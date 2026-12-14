@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.1](https://github.com/sidevoice/sidevoice-core/compare/v0.21.0...v0.21.1) (2026-12-14)
+
+
+### Miscellaneous Chores
+
+* release 0.21.1 ([#277](https://github.com/sidevoice/sidevoice-core/issues/277)) ([41015be](https://github.com/sidevoice/sidevoice-core/commit/41015be0f0b8086099e1c803f94c2af9f8f4e5bb))
+
 ## [0.21.0](https://github.com/sidevoice/sidevoice-core/compare/v0.20.0...v0.21.0) (2026-12-08)
 
 
