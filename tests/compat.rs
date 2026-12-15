@@ -5,9 +5,9 @@
 //!   finds this core serving where it looks for its own (`<data>/core`), links to it as to a core it did not
 //!   start; a conversation joins through its MCP server with a local HTTP receiver standing in for the agent; a
 //!   browser's typed input is delivered to it, and its reply (`voice_say`) reaches the browser.
-//! - `SIDEVOICE_COMPAT_WEB`: the released web client's static site. Every `/api/…` route its bundle names exists
-//!   on this core. Until sidevoice-web publishes a release there is none: `cargo xtask compat` says so and this
-//!   test is not run.
+//! - `SIDEVOICE_COMPAT_WEB`: the released web client's static site. Every `/api/…` route its bundle names reaches
+//!   this core as a browser asks for it: the core serves it, and not only on its local socket. Until sidevoice-web
+//!   publishes a release there is none: `cargo xtask compat` says so and this test is not run.
 //!
 //! Ignored by `cargo test`: they need the artifacts.
 #![allow(clippy::disallowed_macros, reason = "a test's own output")]
@@ -248,16 +248,6 @@ mod released_connector {
     }
 }
 
-/// The route families this core serves a page. Every `/api/` path a page's bundle names must be in one of them and
-/// exist here: the core is the only server the page reaches.
-const NODE: [&str; 5] = [
-    "/api/presentation",
-    "/api/device",
-    "/api/rendezvous",
-    "/api/connectors",
-    "/api/host",
-];
-
 /// Every `/api/` path written in the bundle's JavaScript; one ending in `/` is a prefix the bundle appends ids to.
 fn routes(site: &Path) -> BTreeSet<String> {
     fn scripts(dir: &Path, found: &mut Vec<PathBuf>) {
@@ -292,44 +282,65 @@ fn routes(site: &Path) -> BTreeSet<String> {
     routes
 }
 
-/// The routes of `routes` this core does not serve: outside every [`NODE`] family, or falling through to its
-/// fallback.
-async fn missing(core: &Core, token: &str, routes: &BTreeSet<String>) -> Vec<String> {
+/// The routes of `routes` a browser cannot reach on this core.
+#[derive(Debug, Default, PartialEq)]
+struct Unreachable {
+    /// Routes the core does not have: every request for them falls through to its fallback.
+    missing: Vec<String>,
+    /// Routes the core keeps to its local socket: over TCP, or with an Origin, it refuses them as if they did not
+    /// exist.
+    local_only: Vec<String>,
+}
+
+/// Asks the core for every route of `routes` as a browser does: over TCP, with the paired device's token and the
+/// page's Origin. A route passes when the reply is not the core's fallback. The core refuses a local-only route with
+/// that same fallback, so a route that falls through is asked again over the local socket, without an Origin, to
+/// tell the two apart: a route served there is local-only, one served nowhere is missing.
+async fn unreachable(core: &Core, token: &str, routes: &BTreeSet<String>) -> Unreachable {
     let messages: Value = serde_json::from_slice(
         &std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("rust/messages/en.json"))
             .unwrap(),
     )
     .unwrap();
     let unknown = messages["request.not_found"].clone();
-    let mut missing = Vec::new();
+    // A route the core does not have falls through to its fallback; a route it has may still answer 404 about what
+    // it was asked (no such session), in its own words.
+    let fallback = |reply: &Reply| {
+        reply.status == 404
+            && serde_json::from_slice::<Value>(&reply.body)
+                .is_ok_and(|body| body["detail"] == unknown)
+    };
+    let mut found = Unreachable::default();
     for route in routes {
-        let family = NODE
-            .iter()
-            .any(|prefix| route == *prefix || route.starts_with(&format!("{prefix}/")));
-        // A route the core does not have falls through to its fallback; a route it has may still answer 404
-        // about what it was asked (no such session), in its own words. A prefix stands for one or two ids.
+        // A prefix stands for one or two ids.
         let candidates = if route.ends_with('/') {
             vec![format!("{route}x"), format!("{route}x/x")]
         } else {
             vec![route.clone()]
         };
-        let mut known = false;
-        for candidate in candidates.iter().filter(|_| family) {
-            for reply in [
-                core.get(candidate).token(token).send().await,
-                core.local("GET", candidate).token(token).send().await,
-            ] {
-                let fallback = reply.status == 404
-                    && serde_json::from_slice::<Value>(&reply.body)
-                        .is_ok_and(|body| body["detail"] == unknown);
-                known |= !fallback;
-            }
+        let mut browser = false;
+        let mut local = false;
+        for candidate in &candidates {
+            let reply = core
+                .get(candidate)
+                .token(token)
+                .origin("http://localhost")
+                .send()
+                .await;
+            browser |= !fallback(&reply);
+            let reply = core.local("GET", candidate).token(token).send().await;
+            local |= !fallback(&reply);
         }
-        if !known {
-            missing.push(route.clone());
+        if browser {
+            continue;
+        }
+        if local {
+            found.local_only.push(route.clone());
+        } else {
+            found.missing.push(route.clone());
         }
     }
-    missing
+    found
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -348,35 +359,46 @@ async fn every_route_the_released_web_client_names_exists() {
     let root = private_tempdir();
     let core = Launch::new(root.path().join("core")).start();
     let token = core.pair_local("Browser").await;
-    let missing = missing(&core, &token, &routes).await;
+    let unreachable = unreachable(&core, &token, &routes).await;
     assert!(
-        missing.is_empty(),
-        "routes the released web client calls and this core does not serve: {missing:?}"
+        unreachable.missing.is_empty(),
+        "routes the released web client calls and this core does not serve: {:?}",
+        unreachable.missing
+    );
+    assert!(
+        unreachable.local_only.is_empty(),
+        "routes the released web client calls that are local-only on this core, a browser can never reach them: {:?}",
+        unreachable.local_only
     );
 }
 
-/// The check itself: a bundle naming a host, connector or unknown route this core lacks is caught, whatever family
-/// it is in, and the routes the core has pass.
+/// The check itself: a bundle naming a route this core lacks, or one it keeps to its local socket, is caught,
+/// whatever its path; the routes a browser reaches pass.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_route_check_catches_any_route_this_core_lacks() {
+async fn the_route_check_catches_any_route_a_browser_cannot_reach() {
     let root = private_tempdir();
     let site = root.path().join("site");
     std::fs::create_dir_all(site.join("voice/assets")).unwrap();
     std::fs::write(
         site.join("voice/assets/app.js"),
-        r#"fetch("/api/presentation/ws");fetch("/api/host/agents");fetch("/api/host/definitely-missing");
-fetch("/api/connectors/definitely-missing");fetch("/api/elsewhere/thing");"#,
+        r#"fetch("/api/presentation/ws");fetch("/api/host/agents");fetch("/api/logs");
+fetch("/api/host/definitely-missing");fetch("/api/connectors/definitely-missing");fetch("/api/elsewhere/thing");
+fetch("/api/local/health");fetch("/api/local/definitely-missing");"#,
     )
     .unwrap();
     let routes = routes(&site);
     let core = Launch::new(root.path().join("core")).start();
     let token = core.pair_local("Browser").await;
     assert_eq!(
-        missing(&core, &token, &routes).await,
-        [
-            "/api/connectors/definitely-missing",
-            "/api/elsewhere/thing",
-            "/api/host/definitely-missing",
-        ]
+        unreachable(&core, &token, &routes).await,
+        Unreachable {
+            missing: vec![
+                "/api/connectors/definitely-missing".into(),
+                "/api/elsewhere/thing".into(),
+                "/api/host/definitely-missing".into(),
+                "/api/local/definitely-missing".into(),
+            ],
+            local_only: vec!["/api/local/health".into()],
+        }
     );
 }
