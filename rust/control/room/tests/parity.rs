@@ -234,3 +234,53 @@ fn holding_reachability_keeps_the_connectors_reason_and_remedy() {
         .is_some_and(|detail| !detail.is_empty()));
     assert_eq!(reach("plain")["remedy"], Value::Null);
 }
+
+/// The app is told how to show a conversation's agent as its connector declares it, whatever the harness: the core
+/// keeps no list of agents. Only a logo the app can draw safely is kept; anything else is dropped, never refused.
+#[test]
+fn a_conversation_carries_its_agent_as_the_connector_declares_it() {
+    let (_directory, room, _) = parity_room("t");
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M0 0h24v24z"/></svg>"#;
+    let png = "data:image/png;base64,iVBORw0KGgo=";
+    let cases = [
+        (
+            "svg",
+            json!({"name":"An Agent","logo":svg,"future":{"nested":true}}),
+            json!({"name":"An Agent","logo":svg}),
+        ),
+        (
+            "png",
+            json!({"name":"An Agent","logo":png}),
+            json!({"name":"An Agent","logo":png}),
+        ),
+        (
+            "long",
+            json!({"name":"N".repeat(100),"logo":format!("<svg>{}</svg>", " ".repeat(16 * 1024))}),
+            json!({"name":"N".repeat(60)}),
+        ),
+        (
+            "foreign",
+            json!({"name":7,"logo":"data:text/html;base64,PHNjcmlwdD4="}),
+            Value::Null,
+        ),
+        ("none", Value::Null, Value::Null),
+    ];
+    for (thread, agent, _) in &cases {
+        room.register(
+            "connector",
+            &json!({"thread":thread,"harness":"an-agent-from-the-future","agent":agent}),
+        )
+        .unwrap();
+    }
+    let participants = room.participants(None);
+    for (thread, _, kept) in cases {
+        let row = participants
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["thread_id"] == thread)
+            .unwrap();
+        assert_eq!(row["harness"], "an-agent-from-the-future");
+        assert_eq!(row["agent"], kept, "{thread}");
+    }
+}

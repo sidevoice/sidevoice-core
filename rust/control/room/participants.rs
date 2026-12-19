@@ -57,7 +57,7 @@ impl Room {
                     .get(&b.connector)
                     .and_then(|c| c.get("host"));
                 json!({"thread_id":b.thread,"title":inner.titles.name_of(&b.thread,language),
-                "harness":b.harness,"available":b.live,"machine":{"id":b.connector,"host":host},
+                "harness":b.harness,"agent":b.agent,"available":b.live,"machine":{"id":b.connector,"host":host},
                 "capabilities":b.capabilities,"engine":b.engine,"route":b.route,
                 "reach":reachability(b,language),"selected":selected==Some(b.thread.as_str()),
                 "epoch":inner.conversations.epoch(&b.thread),
