@@ -17,6 +17,8 @@ pub(super) struct Binding {
     pub(super) inbound: Option<Value>,
     pub(super) capabilities: Value,
     pub(super) engine: Option<Value>,
+    /// How the app shows the agent, as the connector last declared it (its name and logo).
+    pub(super) agent: Option<Value>,
     pub(super) route: Option<String>,
 }
 impl Binding {
@@ -33,6 +35,7 @@ impl Binding {
             capabilities: Value::Null,
             engine: None,
             route: None,
+            agent: None,
         }
     }
     /// Take a fresh registration: the binding is active and live again, and what the connector
@@ -50,6 +53,7 @@ impl Binding {
             self.engine = declared.engine;
         }
         self.route = declared.route;
+        self.agent = declared.agent;
     }
     pub(super) fn end(&mut self) {
         self.active = false;
@@ -59,7 +63,7 @@ impl Binding {
     pub(super) fn view(&self, title: Option<&str>) -> Value {
         json!({"id": self.id, "connector": self.connector, "thread": self.thread,
         "harness": self.harness, "title": title, "created": self.created, "active": self.active as u8,
-        "inbound": self.inbound, "capabilities": self.capabilities, "engine": self.engine, "route": self.route,
+        "inbound": self.inbound, "capabilities": self.capabilities, "engine": self.engine, "route": self.route, "agent": self.agent,
         "connected": self.live})
     }
 }
