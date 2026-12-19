@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.22.0](https://github.com/sidevoice/sidevoice-core/compare/v0.21.1...v0.22.0) (2026-12-19)
+
+
+### Features
+
+* **room:** pass a binding's agent name and logo through to the app ([#281](https://github.com/sidevoice/sidevoice-core/issues/281)) ([dd9bdbe](https://github.com/sidevoice/sidevoice-core/commit/dd9bdbe6ec0f0d6a75b345daa853229e42853d5f))
+
 ## [0.21.1](https://github.com/sidevoice/sidevoice-core/compare/v0.21.0...v0.21.1) (2026-12-14)
 
 
