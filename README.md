@@ -2,7 +2,7 @@
      (https://shieldcn.dev), each a light/dark pair so the row follows the reader's GitHub theme. -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/readme-header-on-dark.svg" />
-  <img alt="Sidevoice — Give your coding agent a voice. Keep the conversation." src=".github/assets/readme-header.svg" width="750" />
+  <img alt="Sidevoice — Give your AI agent a voice. Keep the conversation." src=".github/assets/readme-header.svg" width="750" />
 </picture>
 
 <p>
@@ -13,7 +13,7 @@
 
 # sidevoice-core
 
-Reading your coding agent's plans, diffs and summaries all day is tiring. **Sidevoice** turns the conversation you
+Reading your AI agent's plans, diffs and summaries all day is tiring. **Sidevoice** turns the conversation you
 already have with your agent into a voice call. The agent keeps its context and keeps writing as usual; it also
 speaks its replies, and you answer by voice and can interrupt it — from the sofa or on a walk, not only at your desk.
 
@@ -31,7 +31,7 @@ devices may use it. The voice itself (listening, turns, transcription, speech) r
 | [sidevoice-desktop](https://github.com/sidevoice/sidevoice-desktop) | The app you call from. |
 | [sidevoice-web](https://github.com/sidevoice/sidevoice-web) | The call interface the app bundles; it can also be served as a static site. |
 
-Your **machine** is the computer where your coding agents run; a **device** is what you call from (the desktop
+Your **machine** is the computer where your agents run; a **device** is what you call from (the desktop
 app, a browser). A device talks to the core directly once it is paired with it. You do not normally install the core yourself: the
 connector installs the version it was released with.
 
