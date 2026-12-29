@@ -13,6 +13,9 @@
 
 # sidevoice-core
 
+Talk to your AI agents instead of reading them. [Sidevoice](https://sidevoice.ai) is open source, local-first voice
+for AI agents. [Download the app](https://sidevoice.ai/#install).
+
 Reading your AI agent's plans, diffs and summaries all day is tiring. **Sidevoice** turns the conversation you
 already have with your agent into a voice call. The agent keeps its context and keeps writing as usual; it also
 speaks its replies, and you answer by voice and can interrupt it — from the sofa or on a walk, not only at your desk.
