@@ -78,14 +78,23 @@ impl Bindings {
     pub(super) fn set_working(&mut self, thread: &str, working: bool) {
         self.working.insert(thread.to_owned(), working);
     }
-    /// Whether the thread is working, as its harness last said. A thread nobody can reach says nothing: disconnected
-    /// wins over any working report, and it works again only after a fresh report from a live binding.
-    pub(super) fn working(&self, thread: &str) -> Option<bool> {
+    /// Whether a live binding reaches the thread.
+    pub(super) fn reachable(&self, thread: &str) -> bool {
         self.by_id
             .values()
             .any(|b| b.active && b.live && b.thread == thread)
+    }
+    /// Whether the thread is working, as its harness last said. A thread nobody can reach says nothing: disconnected
+    /// wins over any working report, and it works again only after a fresh report from a live binding.
+    pub(super) fn working(&self, thread: &str) -> Option<bool> {
+        self.reachable(thread)
             .then(|| self.working.get(thread).copied())
             .flatten()
+    }
+    /// A binding of the thread is no longer live. The last one takes the thread's working report with it, unless another keeps
+    /// the thread reachable; returns whether that ended work.
+    pub(super) fn end_unreachable_work(&mut self, thread: &str) -> bool {
+        !self.reachable(thread) && self.working.remove(thread) == Some(true)
     }
     pub(super) fn get(&self, bid: &str) -> Option<&Binding> {
         self.by_id.get(bid)
@@ -149,26 +158,14 @@ impl Bindings {
     pub(super) fn go_offline(&mut self, cid: &str) -> Vec<String> {
         self.go_offline_where(|b| b.connector == cid)
     }
-    /// A binding that goes offline takes its thread's working report with it, unless another live binding keeps the thread
-    /// reachable.
     fn go_offline_where(&mut self, affected: impl Fn(&Binding) -> bool) -> Vec<String> {
-        let ids: Vec<String> = self
-            .by_id
+        self.by_id
             .values_mut()
             .filter(|b| affected(b))
             .map(|b| {
                 b.live = false;
                 b.id.clone()
             })
-            .collect();
-        let gone: Vec<String> = ids
-            .iter()
-            .filter_map(|id| self.by_id.get(id).map(|b| b.thread.clone()))
-            .filter(|thread| !self.by_id.values().any(|b| b.live && &b.thread == thread))
-            .collect();
-        for thread in gone {
-            self.working.remove(&thread);
-        }
-        ids
+            .collect()
     }
 }

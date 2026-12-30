@@ -74,6 +74,9 @@ impl Inner {
                     row.requeue();
                 }
             }
+            if let Some(thread) = self.bindings.get(bid).map(|b| b.thread.clone()) {
+                self.binding_not_live(&thread);
+            }
         }
     }
 }

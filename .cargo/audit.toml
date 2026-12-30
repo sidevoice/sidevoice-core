@@ -1,0 +1,9 @@
+# Read by `cargo audit` (`cargo xtask audit`, .github/workflows/audit.yml).
+#
+# Each entry was already in the lock files when the check was added (2026-12-30). It is listed so that the check
+# reports what is new; each is left to a dependency update of its own, which removes it from here.
+[advisories]
+ignore = [
+    # crypto-bigint 0.5.5: fixed in 0.7.9 (0.7.6 to 0.7.8 are yanked), an incompatible version.
+    "RUSTSEC-2026-0387",
+]
