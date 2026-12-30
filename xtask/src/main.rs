@@ -1,5 +1,6 @@
 //! Build tooling for the core, run as `cargo xtask <command>` (alias in `.cargo/config.toml`).
 //!
+//! - `audit`: every Cargo.lock against the RustSec advisory database (xtask/src/audit.rs).
 //! - `dist`: build the release binary for this host (Linux: against glibc `glibc::FLOOR`, with cargo-zigbuild; Windows:
 //!   MSVC, C runtime linked statically) and
 //!   package it, with its licence notices, as the relocatable archive
@@ -26,6 +27,7 @@
 )]
 
 mod archive;
+mod audit;
 mod compat;
 mod debug_files;
 mod dist;
@@ -60,13 +62,14 @@ pub(crate) const ENTRYPOINT_STEM: &str = "bin/sidevoice-core";
 pub(crate) const KIND: &str = "rust-native-v2";
 
 const USAGE: &str =
-    "usage: cargo xtask dist [build | package] | verify ARCHIVE | verify-floor ARCHIVE | manifest DIR [--tag vX.Y.Z] \
+    "usage: cargo xtask audit | dist [build | package] | verify ARCHIVE | verify-floor ARCHIVE | manifest DIR [--tag vX.Y.Z] \
      | publish DIR TAG | sentry-upload | compat | compat-report";
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args.as_slice() {
+        ["audit"] => audit::check(),
         ["dist"] => dist(),
         ["dist", "build"] => build(),
         ["dist", "package"] => package(),
