@@ -79,6 +79,17 @@ impl Room {
 }
 
 impl Inner {
+    /// A binding of `thread` is no longer live. If nobody is left to report the end of the work it said it was at, its calls
+    /// are told now: an agent that leaves voice does so mid-turn, and a machine that drops says nothing.
+    pub(super) fn binding_not_live(&mut self, thread: &str) {
+        if self.bindings.end_unreachable_work(thread) {
+            for (_, browser) in self.browsers.on_thread(thread) {
+                browser.notify(
+                    json!({"type":"voice-conversation","data":{"thread_id":thread,"working":false}}),
+                );
+            }
+        }
+    }
     /// A call landing on a conversation mid-turn is told what its harness last said.
     fn report_working(&self, sid: &str) {
         let Some(browser) = self.browsers.get(sid) else {

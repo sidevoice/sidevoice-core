@@ -112,6 +112,54 @@ fn selecting_needs_no_binding_and_shows_working_which_detach_clears() {
     assert_eq!(room.inner.lock().unwrap().bindings.working("t"), None);
 }
 
+/// What a call was told of its agent's work since it was last asked.
+fn works(events: &mut mpsc::Receiver<Value>) -> Vec<Value> {
+    drain(events)
+        .into_iter()
+        .filter(|event| event["type"] == "voice-conversation")
+        .map(|event| event["data"].clone())
+        .collect()
+}
+
+#[test]
+fn an_agent_that_leaves_voice_while_it_works_ends_the_work_for_its_calls() {
+    let (_directory, room, bid) = parity_room("t");
+    let (_sid, mut events) = browser(&room, "t");
+    let (_other, mut elsewhere) = browser(&room, "u");
+    room.working("connector", &json!({"binding_id":bid,"working":true}));
+    drain(&mut events);
+    room.unregister_with_thread("connector", &bid, "t", true)
+        .unwrap();
+    let ended = [json!({"thread_id":"t","working":false})];
+    assert_eq!(works(&mut events), ended);
+    assert!(works(&mut elsewhere).is_empty());
+    // Closed again, or closed when it was not working: there is nothing to end.
+    room.unregister("connector", &bid);
+    assert!(works(&mut events).is_empty());
+}
+
+#[test]
+fn a_machine_that_drops_while_its_agent_works_ends_the_work_unless_another_binding_is_live() {
+    let (_directory, room, generations) = pull_room(&["one", "two"]);
+    let bind = |cid: &str| {
+        room.register(cid, &json!({"thread":"t","harness":"codex"}))
+            .unwrap()["binding_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let bid = bind("one");
+    bind("two");
+    let (_sid, mut events) = browser(&room, "t");
+    room.working("one", &json!({"binding_id":bid,"working":true}));
+    drain(&mut events);
+    room.detach("two", &generations[1]);
+    assert!(works(&mut events).is_empty(), "one still reports it");
+    room.detach("one", &generations[0]);
+    let ended = [json!({"thread_id":"t","working":false})];
+    assert_eq!(works(&mut events), ended);
+}
+
 #[test]
 fn a_disconnected_conversation_is_never_working_until_it_is_back_and_reports_again() {
     let (_directory, room, bid) = parity_room("t");

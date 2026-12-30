@@ -180,6 +180,8 @@ impl Room {
         }
         if let Some(binding) = inner.bindings.get_mut(bid).filter(|b| b.connector == cid) {
             binding.end();
+            let thread = binding.thread.clone();
+            inner.binding_not_live(&thread);
         }
         if save_failed {
             Err(RoomError::new(500, "room.state_save_failed"))
