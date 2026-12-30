@@ -12,7 +12,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use super::failure::StartFailure;
-use super::limited_listener::LimitedListener;
+use super::network_listener::NetworkListener;
 use crate::platform::ipc::{self, Channel, Channels, Endpoint};
 use crate::server::{self, AppState};
 
@@ -30,7 +30,12 @@ pub(super) struct Servers {
 }
 
 impl Servers {
-    pub(super) fn spawn(tcp: TcpListener, local: ipc::Listener, state: Arc<AppState>) -> Self {
+    pub(super) fn spawn(
+        tcp: TcpListener,
+        tls: Arc<rustls::ServerConfig>,
+        local: ipc::Listener,
+        state: Arc<AppState>,
+    ) -> Self {
         let (stopping, receiver) = watch::channel(false);
         let tcp_app = server::router(state.clone(), false);
         let local_app = server::router(state, true);
@@ -38,7 +43,7 @@ impl Servers {
         let tcp = tokio::spawn(async move {
             // TapIo preserves Axum's SocketAddr connect-info adapter for this custom listener.
             axum::serve(
-                LimitedListener::new(tcp).tap_io(|_| {}),
+                NetworkListener::new(tcp, tls).tap_io(|_| {}),
                 tcp_app.into_make_service_with_connect_info::<SocketAddr>(),
             )
             .with_graceful_shutdown(wait_stop(tcp_receiver))

@@ -46,6 +46,12 @@ pub(super) fn failure(key: &str, status: StatusCode, headers: &HeaderMap) -> Res
     response
 }
 
+/// [`failure`] with its key beside the sentence (`error`), for a client that says it in its own words.
+pub(super) fn keyed(key: &str, status: StatusCode, headers: &HeaderMap) -> Response {
+    let detail = render(&LocalizedMessage::new(key), accept_language(headers));
+    (status, Json(json!({"detail": detail, "error": key}))).into_response()
+}
+
 /// The machine-readable key a client tells "this device was removed" by, in a refusal body and as a close reason.
 pub(super) const DEVICE_REMOVED: &str = "device.removed";
 

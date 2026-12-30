@@ -16,12 +16,15 @@ use crate::control::devices::valid_nonce;
 use crate::error::CoreError;
 use crate::log_safe::ClientId;
 
-use super::refusal::{refuse, require_origin, Handled, Refusal};
+use super::refusal::{keyed, refuse, require_origin, Handled, Refusal};
 use super::request::query;
 use super::trust::signed_host;
 use super::{AppState, AuthenticatedDevice, LocalChannel};
 
 const MAX_FIELD: usize = 200;
+/// A code that already paired a device and is still in date: told apart from an old one, because somebody else may have
+/// used it.
+const SECRET_USED: &str = "device.secret_used";
 /// The most characters (not bytes) a device's new name may have.
 const MAX_NAME: usize = 60;
 
@@ -94,11 +97,14 @@ async fn pair(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Byte
     if secret_len == 0 || secret_len > MAX_FIELD || name_too_long(payload.name.as_deref()) {
         return Err(secret_invalid(StatusCode::BAD_REQUEST));
     }
-    let result = state
-        .registry
-        .lock()
-        .expect("registry lock")
-        .redeem(&payload.secret, payload.name.as_deref());
+    let (used, result) = {
+        let mut registry = state.registry.lock().expect("registry lock");
+        let used = registry.was_used(&payload.secret);
+        (
+            used,
+            registry.redeem(&payload.secret, payload.name.as_deref()),
+        )
+    };
     match result {
         Ok(Some((device_id, token))) => {
             tracing::Span::current().record("device", device_id.as_str());
@@ -116,7 +122,11 @@ async fn pair(State(state): State<Arc<AppState>>, headers: HeaderMap, body: Byte
                 http.response.status_code = 403u16,
                 "a pairing secret was refused, so the device stays unpaired"
             );
-            Err(secret_invalid(StatusCode::FORBIDDEN))
+            Err(if used {
+                keyed(SECRET_USED, StatusCode::FORBIDDEN, &headers).into()
+            } else {
+                secret_invalid(StatusCode::FORBIDDEN)
+            })
         }
         Err(error) => {
             saving_failed(&error);

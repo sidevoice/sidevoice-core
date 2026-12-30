@@ -7,7 +7,9 @@ use base64::{
     Engine,
 };
 use p256::ecdsa::{signature::Signer, Signature, SigningKey};
-use p256::pkcs8::{DecodePrivateKey, EncodePrivateKey, EncodePublicKey, LineEnding};
+use p256::pkcs8::{
+    DecodePrivateKey, EncodePrivateKey, EncodePublicKey, LineEnding, SecretDocument,
+};
 use rand::rngs::OsRng;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -80,6 +82,12 @@ impl NodeIdentity {
     fn signed(&self, payload: &str) -> String {
         let signature: Signature = self.signing.sign(payload.as_bytes());
         URL_SAFE_NO_PAD.encode(signature.to_bytes())
+    }
+
+    /// The key itself, PKCS#8 DER (wiped when dropped): the network listener's certificate is made from it, so that the
+    /// key a device pinned at pairing is the one its TLS handshake checks (`runtime::tls`).
+    pub(crate) fn private_key_der(&self) -> io::Result<SecretDocument> {
+        self.signing.to_pkcs8_der().map_err(invalid)
     }
 
     pub fn public(&self) -> Value {

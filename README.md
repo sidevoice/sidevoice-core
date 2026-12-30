@@ -84,18 +84,23 @@ The shared models (`data_dir::models_dir`: `Models` in the program's folder of t
 | Variable | What it does |
 |---|---|
 | `SIDEVOICE_PUBLIC_URLS` | Comma-separated additional addresses where devices can reach this machine directly; they go into pairing codes, and each one's host name is accepted in `Host`. Each must be `https://` (see Security). When bound to a network interface, the Core also includes its private IP addresses and actual port for native LAN pairing. |
-| `SIDEVOICE_TRUSTED_CLUSTER_HOSTS` | Hosts that may receive credentials over plain HTTP. Empty by default (see Security). |
 | `SIDEVOICE_ALLOWED_HOSTS`, `SIDEVOICE_ALLOWED_ORIGINS` | The Host check, against DNS rebinding. Without an explicit Host list, numeric IP addresses are accepted in `Host` for direct network access; DNS names need an allowed Host, an allowed Origin or a `SIDEVOICE_PUBLIC_URLS` entry (each grants its own host name). When `SIDEVOICE_ALLOWED_HOSTS` is unset, three requests skip the Host check, so that a device can reach the machine through a new DNS name or reverse proxy without Core configuration: one with a valid device token (a bearer header, or the call socket's token subprotocol); the identity proof, which then signs the Host it was asked by (Security); and a CORS preflight from an explicitly configured Origin. Under a Host that passed only that way, every request but the call socket's upgrade must carry an explicitly configured Origin (the desktop app's, `VOICE_PUBLIC_ORIGIN`, `SIDEVOICE_ALLOWED_ORIGINS`): never one merely because it matches the Host, and none at all is refused too, so a native REST client there needs a configured Origin and a web page served under such a name needs its origin in `SIDEVOICE_ALLOWED_ORIGINS`. Setting `SIDEVOICE_ALLOWED_HOSTS` (even empty) turns all of that off, numeric-IP acceptance too, so every address not in it fails with 421: to name an address ahead of time, prefer `SIDEVOICE_ALLOWED_ORIGINS`. Pairing and discovery (`/api/rendezvous`) always keep the Host check. |
 | `SIDEVOICE_CORE_HOST`, `SIDEVOICE_CORE_PORT` | Where to listen (default `127.0.0.1:10829`). |
 
 The Connector binds the Core to all IPv4 interfaces by default. Its pairing code lists up to seven private IP
-addresses on active interfaces (or the explicitly bound private IP), with the actual listening port. The desktop app
-can use one of these for direct LAN pairing after the person's private HTTP consent. A configured
+addresses on active interfaces (or the explicitly bound private IP), with the actual listening port, all `https`: the apps
+connect to them directly and check the machine's own key (see Security, Transport). A configured
 `SIDEVOICE_ALLOWED_HOSTS` still restricts the advertised addresses to those its Host policy accepts. The list is a
 local hint, not a proof that another device can route to an address; firewall, network and browser policy still
 apply. The Core's standalone bind default remains loopback.
 
 ### Behind a reverse proxy
+
+A proxy on this computer reaches the Core over plain HTTP on loopback, as below. One on another computer, in another
+container or a Kubernetes ingress does not come from loopback, so it must speak HTTPS to the Core
+(`proxy_pass https://…:10829`), and so must a health probe from outside (`scheme: HTTPS` in Kubernetes). The Core's
+certificate is signed by itself and carries no name: nginx does not check an upstream's certificate unless told to, Caddy
+needs `tls_insecure_skip_verify`, and the network between the two is then yours to trust.
 
 The proxy must pass on the original `Host` header. Caddy, Traefik and Nginx Proxy Manager do by default; nginx needs
 `proxy_set_header Host $host;` (its default sends `127.0.0.1`), Apache `ProxyPreserveHost On`. The Core proves its
@@ -131,7 +136,8 @@ server {
 ## Security
 
 - **Devices.** Every route except discovery, the identity proof and redeeming a pairing code needs a device token.
-  A device gets one by redeeming a one-time code (valid ten minutes); the core keeps only its hash, and revoking a
+  A device gets one by redeeming a one-time code (valid ten minutes; a second try at a code that already paired a device is
+  told so, `device.secret_used`); the core keeps only its hash, and revoking a
   device ends its open calls at once. Every paired device has the machine's full authority: there are no roles.
 - **The log.** `GET /api/logs?source=&limit=&after=&wait=` gives any paired device the core's own log (`core.log` and the two
   older generations rotation keeps) in pages of whole lines: no `after` is the latest `limit` lines (1 to 1000, default
@@ -169,20 +175,26 @@ server {
   40 globally, or 60 failed authentication attempts per peer IP and 300 globally. Further attempts receive 429
   with `Retry-After`. It serves at most 256 concurrent HTTP or WebSocket connections. The peer is the direct TCP
   address (the proxy's address behind a proxy); forwarded headers are ignored. The local channel has no such limits.
-- **Transport.** The core serves plain HTTP on its listen address. The web client normally sends pairing secrets
-  and device tokens only over HTTPS or loopback; the native app can also send them to a private LAN address after
-  explicit unencrypted-connection consent. Anyone able to read that LAN traffic can read those credentials. Public
-  access needs a trusted HTTPS/WSS endpoint. Core-advertised URLs and connector credentials use HTTPS, loopback,
-  or hosts in `SIDEVOICE_TRUSTED_CLUSTER_HOSTS`. An entry starting with a dot is a suffix
-  (`.svc.cluster.local`); any other entry is one exact host. Listing a host there states that the network to it is
-  yours (a Kubernetes cluster's pod network, say): whoever can read that network can read those credentials.
+- **Transport.** The port answers TLS 1.3, and plain HTTP only to a client on this computer (a loopback address); any
+  other gets `403` `request.encryption_required`. The certificate is made from the machine's identity key at each start
+  and says nothing about the machine: its key's SHA-256 is the `fp` of the pairing code, and that is all a client checks,
+  together with the handshake's signature (the certificate itself is public). No session is ever resumed, since a resumed
+  one shows no key, and there is no early data. **A client must never speak plain HTTP to another computer**: the
+  refusal here keeps a client or a proxy from doing it by mistake, and protects nobody from an attacker in between, who can
+  speak TLS to the core himself. Likewise "a client on this computer" is an address: a tunnel, `ssh -R` or a proxy running
+  here comes from loopback too. A connection has ten seconds to say its first byte and finish its handshake.
+- **The key is the machine.** Whoever has `node-identity.json` can answer as this machine, and a cloned disk answers as the
+  original. A backup restored brings back the devices that were paired when it was made, removed ones included. There is
+  no rotation: to replace the key, stop the core, delete that file and pair every device again.
+- **Devices paired before the port was encrypted** gave their tokens in clear, so the first start that encrypts removes every
+  device paired by code, once; this machine's own app stays. Pair them again.
 - **Proxies are trusted.** A reverse proxy between a device and this machine terminates TLS on both sides: it sees the pairing
   secret redeemed through it, device tokens and all the traffic, including what you say as text and the agent's
   replies. The signed identity encrypts nothing, and it proves less than which machine answered: only that whatever
   answered could get this machine to sign for the name the device used. Anything that can reach the Core's port
-  directly (on the LAN, over Tailscale, through a port forward) can send any `Host` and relay a proof; only TLS to an
-  address you trust stops that. Use only a proxy you trust, or reach the machine directly. End-to-end encryption to
-  the machine's pinned identity is planned, not there yet.
+  directly (on the LAN, over Tailscale, through a port forward) can send any `Host` and relay a proof; only TLS to the
+  machine's own key (Transport, above) or to a name you trust stops that. Use only a proxy you trust, or reach the
+  machine directly, which is encrypted end to end.
 - **Crash reports.** The core sends **its own** crash reports to the developers (Sentry), on by default and never asked;
   one machine setting turns it off. When the core panics it keeps one record on the machine (`D/core/crashes`) and sends it
   at its next start, in the background, then deletes it. The record and the report hold a closed list and nothing else:

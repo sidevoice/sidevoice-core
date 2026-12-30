@@ -12,6 +12,8 @@ use super::{digest, now, secret, NodeIdentity};
 use crate::storage::PrivateDir;
 
 const DEVICES_FILE: &str = "devices.json";
+/// In the file: every token in it was given over an encrypted connection or on this machine.
+const ENCRYPTED: &str = "encrypted";
 /// How many removed devices are remembered, oldest forgotten first.
 const TOMBSTONES: usize = 64;
 
@@ -42,6 +44,10 @@ impl DeviceRegistry {
                     .collect()
             })
             .unwrap_or_default();
+        let encrypted = saved
+            .as_ref()
+            .and_then(|v| v.get(ENCRYPTED).and_then(Value::as_bool))
+            .unwrap_or_default();
         let devices = saved
             .and_then(|v| v.get("devices").and_then(Value::as_object).cloned())
             .unwrap_or_default()
@@ -53,12 +59,25 @@ impl DeviceRegistry {
                     .is_some_and(|hash| hash.len() == 64)
             })
             .collect();
-        Ok(Self {
+        let mut registry = Self {
             dir,
             devices,
             removed,
             secrets: PairingSecrets::default(),
-        })
+        };
+        // The tokens a code gave before the network listener spoke TLS crossed the network in clear: whoever kept one
+        // must not go on with it. Those devices leave once; the file then says that its tokens never did.
+        if !encrypted {
+            let exposed = registry.ids(|kind| kind != Some("local"));
+            if !exposed.is_empty() {
+                registry.remove(&exposed)?;
+                tracing::info!(
+                    count = exposed.len(),
+                    "devices paired before connections were encrypted are removed; pair them again"
+                );
+            }
+        }
+        Ok(registry)
     }
 
     pub fn issue_code(
@@ -77,6 +96,11 @@ impl DeviceRegistry {
             "secret": secret.expose_secret(), "exp": expires});
         let encoded = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&payload).expect("JSON object"));
         json!({"code": format!("SV1.{encoded}"), "payload": payload, "expires_in": PAIRING_TTL_SECONDS})
+    }
+
+    /// Whether `value` is the secret of a code that already paired a device and has not expired: somebody used it first.
+    pub fn was_used(&self, value: &SecretString) -> bool {
+        self.secrets.was_used(value)
     }
 
     /// Enrol a device for a pending, unexpired pairing secret; `None` if it is not one.
@@ -219,9 +243,13 @@ impl DeviceRegistry {
     }
 
     fn local_ids(&self) -> Vec<String> {
+        self.ids(|kind| kind == Some("local"))
+    }
+
+    fn ids(&self, of: impl Fn(Option<&str>) -> bool) -> Vec<String> {
         self.devices
             .iter()
-            .filter(|(_, row)| row.get("kind").and_then(Value::as_str) == Some("local"))
+            .filter(|(_, row)| of(row.get("kind").and_then(Value::as_str)))
             .map(|(id, _)| id.clone())
             .collect()
     }
@@ -249,8 +277,10 @@ impl DeviceRegistry {
 
     /// Persist first; memory changes only once the file is written.
     fn save(&mut self, next: Map<String, Value>, removed: Vec<String>) -> io::Result<()> {
-        self.dir
-            .write_json(DEVICES_FILE, &json!({"devices": next, "removed": removed}))?;
+        self.dir.write_json(
+            DEVICES_FILE,
+            &json!({"devices": next, "removed": removed, ENCRYPTED: true}),
+        )?;
         self.devices = next;
         self.removed = removed;
         Ok(())

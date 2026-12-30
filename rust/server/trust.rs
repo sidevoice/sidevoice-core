@@ -34,25 +34,7 @@ pub(crate) fn safe_url(value: &str) -> bool {
         return false;
     }
     let host = host.trim_end_matches('.').to_ascii_lowercase();
-    if matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]" | "::1") {
-        return true;
-    }
-    trusted_cluster_host(&host)
-}
-
-fn trusted_cluster_host(host: &str) -> bool {
-    std::env::var("SIDEVOICE_TRUSTED_CLUSTER_HOSTS")
-        .unwrap_or_default()
-        .split(',')
-        .map(|entry| entry.trim().to_ascii_lowercase())
-        .filter(|entry| !entry.is_empty())
-        .any(|entry| {
-            if entry.starts_with('.') {
-                host.ends_with(&entry)
-            } else {
-                host == entry
-            }
-        })
+    matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]" | "::1")
 }
 
 pub(crate) fn local_only(path: &str) -> bool {

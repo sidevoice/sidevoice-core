@@ -231,9 +231,50 @@ fn saved_device(dir: &PrivateDir, token: &str, last_seen: i64) {
     dir.write_json(
         "devices.json",
         &json!({"devices": {"phone": {"token_hash": digest(token), "name": "phone",
-            "kind": "code", "created": last_seen, "last_seen": last_seen}}}),
+            "kind": "code", "created": last_seen, "last_seen": last_seen}}, "encrypted": true}),
     )
     .unwrap();
+}
+
+#[test]
+fn a_device_paired_by_code_before_connections_were_encrypted_is_removed_once() {
+    let (_root, dir) = private_dir();
+    let row = |token: &str, kind: &str| {
+        json!({"token_hash": digest(token), "name": kind, "kind": kind,
+            "created": now(), "last_seen": now()})
+    };
+    dir.write_json(
+        "devices.json",
+        &json!({"devices": {"phone": row("overheard", "code"), "app": row("own", "local")}, "removed": []}),
+    )
+    .unwrap();
+    let mut registry = DeviceRegistry::load(dir.clone()).unwrap();
+    assert_eq!(registry.authenticate("overheard"), None);
+    assert!(
+        registry.was_removed("overheard"),
+        "the device is told to pair again"
+    );
+    assert_eq!(registry.authenticate("own").as_deref(), Some("app"));
+    // Written at once, so that no later start sees the old token as good; and a device paired from now on stays.
+    let identity = NodeIdentity::load_or_create(&dir).unwrap();
+    let mut registry = DeviceRegistry::load(dir.clone()).unwrap();
+    assert_eq!(registry.authenticate("overheard"), None);
+    let secret = issue(&mut registry, &identity);
+    let (id, token) = registry.redeem(&secret, Some("phone")).unwrap().unwrap();
+    let mut registry = DeviceRegistry::load(dir).unwrap();
+    assert_eq!(registry.authenticate(token.expose_secret()), Some(id));
+}
+
+#[test]
+fn a_used_code_is_told_from_one_that_never_was() {
+    let (_root, dir) = private_dir();
+    let identity = NodeIdentity::load_or_create(&dir).unwrap();
+    let mut registry = DeviceRegistry::load(dir).unwrap();
+    let secret = issue(&mut registry, &identity);
+    assert!(!registry.was_used(&secret), "nobody used it yet");
+    registry.redeem(&secret, None).unwrap().unwrap();
+    assert!(registry.was_used(&secret));
+    assert!(!registry.was_used(&SecretString::from("another")));
 }
 
 #[test]

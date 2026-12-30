@@ -13,7 +13,7 @@ use super::directories::Directories;
 use super::event_log;
 use super::failure::StartFailure;
 use super::servers::Servers;
-use super::{ready, stop, Config};
+use super::{ready, stop, tls, Config};
 use crate::control::devices::{DeviceRegistry, NodeIdentity};
 use crate::control::room::Room;
 use crate::log_safe::ClientId;
@@ -31,6 +31,8 @@ pub(super) async fn serve(config: &Config) -> Result<(), StartFailure> {
     // This run holds the lock: only now are the previous run's exit read and this run's marker put.
     crate::crash::begin_run();
     let stored = Stored::load(dir)?;
+    let tls = tls::server_config(&stored.identity)
+        .map_err(|_| StartFailure::new("identity", "identity.unreadable"))?;
     let tcp = TcpListener::bind((config.host.as_str(), config.port))
         .await
         .map_err(|_| StartFailure::new("bind", "bind.port-in-use"))?;
@@ -78,7 +80,7 @@ pub(super) async fn serve(config: &Config) -> Result<(), StartFailure> {
     });
     let mut signals = Signals::install();
     let ready = ready::document(config, port, &stored.connector_id, &stored.token);
-    let mut servers = Servers::spawn(tcp, local, state.clone());
+    let mut servers = Servers::spawn(tcp, tls, local, state.clone());
     let startup = async {
         servers.await_serving(tcp_address, &config.endpoint).await?;
         ready::write(config, dir.path(), &ready)?;
