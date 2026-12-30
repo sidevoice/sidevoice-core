@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tracing::{info, instrument, warn};
 
-use crate::control::devices::valid_nonce;
+use crate::control::devices::{device_name, valid_nonce};
 use crate::error::CoreError;
 use crate::log_safe::ClientId;
 
@@ -25,8 +25,6 @@ const MAX_FIELD: usize = 200;
 /// A code that already paired a device and is still in date: told apart from an old one, because somebody else may have
 /// used it.
 const SECRET_USED: &str = "device.secret_used";
-/// The most characters (not bytes) a device's new name may have.
-const MAX_NAME: usize = 60;
 
 pub(super) fn routes() -> Router<Arc<AppState>> {
     Router::new()
@@ -179,7 +177,7 @@ async fn revoke(
 }
 
 /// Renames a paired device, authorised like revoking it. The body must be a JSON object whose
-/// `name` is a valid [`new_name`].
+/// `name` is a valid [`device_name`].
 #[instrument(skip_all, fields(device = %ClientId(&id)))]
 async fn rename(
     State(state): State<Arc<AppState>>,
@@ -194,7 +192,7 @@ async fn rename(
     };
     let name = serde_json::from_slice::<Value>(&body)
         .ok()
-        .and_then(|payload| new_name(payload.as_object()?.get("name")?.as_str()?))
+        .and_then(|payload| device_name(payload.as_object()?.get("name")?.as_str()?))
         .ok_or_else(|| refuse("device.name_invalid", StatusCode::BAD_REQUEST, &headers))?;
     let renamed = {
         let mut registry = state.registry.lock().expect("registry lock");
@@ -215,29 +213,6 @@ async fn rename(
             Err(start_failed(&headers))
         }
     }
-}
-
-/// `text` as a device's new name: trimmed with its inner whitespace collapsed, as at pairing;
-/// then 1 to 60 characters, none of them a control or a bidirectional embedding, override or
-/// isolate, and at least one visible. `None` if it is not one.
-fn new_name(text: &str) -> Option<String> {
-    let name = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let allowed = (1..=MAX_NAME).contains(&name.chars().count())
-        && !name.chars().any(|c| {
-            c.is_control() || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
-        })
-        && name.chars().any(|c| !c.is_whitespace() && !invisible(c));
-    allowed.then_some(name)
-}
-
-/// Whether `c` draws nothing: a zero-width, joiner, filler or other format character. Allowed
-/// inside a name, as joiners are in many scripts and emoji, but not as all of it.
-fn invisible(c: char) -> bool {
-    matches!(c,
-        '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}'
-        | '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
-        | '\u{2060}'..='\u{206F}' | '\u{2800}' | '\u{3164}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}'
-        | '\u{FFA0}' | '\u{FFF9}'..='\u{FFFB}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E0FFF}')
 }
 
 #[derive(Deserialize, Default)]

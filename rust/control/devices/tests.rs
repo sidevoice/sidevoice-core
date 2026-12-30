@@ -8,10 +8,13 @@ use super::DeviceRegistry;
 use crate::storage::PrivateDir;
 use secrecy::{ExposeSecret, SecretString};
 
+/// The fingerprint of the machine these devices are paired with.
+const KEY: &str = "key";
+
 fn registry() -> (tempfile::TempDir, DeviceRegistry) {
     let root = tempfile::tempdir().unwrap();
     let dir = PrivateDir::open(root.path().join("core")).unwrap();
-    (root, DeviceRegistry::load(dir).unwrap())
+    (root, DeviceRegistry::load(dir, KEY).unwrap())
 }
 
 #[test]
@@ -48,7 +51,7 @@ fn devices_persist_and_revoke_by_id() {
     let (root, mut registry) = registry();
     let (id, token, _) = registry.pair_local(Some("  Desk \n top ")).unwrap();
     let reloaded =
-        DeviceRegistry::load(PrivateDir::open(root.path().join("core")).unwrap()).unwrap();
+        DeviceRegistry::load(PrivateDir::open(root.path().join("core")).unwrap(), KEY).unwrap();
     let listing = reloaded.listing(&id);
     assert_eq!(listing["devices"][0]["name"], "Desk top");
     assert_eq!(listing["devices"][0]["kind"], "local");
@@ -69,7 +72,7 @@ fn a_rename_persists_and_an_unknown_device_is_not_renamed() {
     assert!(registry.rename(&id, "Studio").unwrap());
     assert!(!registry.rename("nobody", "Studio").unwrap());
     let reloaded =
-        DeviceRegistry::load(PrivateDir::open(root.path().join("core")).unwrap()).unwrap();
+        DeviceRegistry::load(PrivateDir::open(root.path().join("core")).unwrap(), KEY).unwrap();
     let listing = reloaded.listing(&id);
     assert_eq!(listing["devices"].as_array().unwrap().len(), 1);
     assert_eq!(listing["devices"][0]["name"], "Studio");
@@ -82,7 +85,7 @@ mod parity;
 fn a_removed_device_is_remembered_across_a_restart_but_only_so_many() {
     let root = tempfile::tempdir().unwrap();
     let dir = PrivateDir::open(root.path().join("core")).unwrap();
-    let mut registry = DeviceRegistry::load(dir.clone()).unwrap();
+    let mut registry = DeviceRegistry::load(dir.clone(), KEY).unwrap();
     let mut tokens = Vec::new();
     for _ in 0..70 {
         let (id, token, _) = registry.pair_local(None).unwrap();
@@ -97,7 +100,7 @@ fn a_removed_device_is_remembered_across_a_restart_but_only_so_many() {
         !registry.was_removed(&tokens[5]),
         "the oldest are forgotten"
     );
-    let reloaded = DeviceRegistry::load(dir).unwrap();
+    let reloaded = DeviceRegistry::load(dir, KEY).unwrap();
     assert!(reloaded.was_removed(&tokens[69]));
     assert!(!reloaded.was_removed(&tokens[5]));
 }

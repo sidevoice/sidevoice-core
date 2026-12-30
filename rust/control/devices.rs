@@ -1,6 +1,7 @@
 //! The node identity, one-time pairing secrets, and persisted device-token hashes.
 
 mod identity;
+mod name;
 mod pairing;
 mod registry;
 
@@ -14,6 +15,7 @@ use rand::{rngs::OsRng, RngCore};
 use sha2::{Digest, Sha256};
 
 pub use identity::{valid_nonce, NodeIdentity};
+pub use name::device_name;
 pub use registry::DeviceRegistry;
 
 /// Seconds since the Unix epoch.

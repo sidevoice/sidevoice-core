@@ -144,7 +144,8 @@ impl Stored {
         let start_failed = |_| StartFailure::new("start", "start.failed");
         let identity = NodeIdentity::load_or_create(dir)
             .map_err(|_| StartFailure::new("identity", "identity.unreadable"))?;
-        let registry = DeviceRegistry::load(dir.clone()).map_err(start_failed)?;
+        let registry =
+            DeviceRegistry::load(dir.clone(), &identity.fingerprint).map_err(start_failed)?;
         let room = Arc::new(Room::load(dir.clone()).map_err(start_failed)?);
         let (connector_id, token) = room.local_credential().map_err(start_failed)?;
         Ok(Self {

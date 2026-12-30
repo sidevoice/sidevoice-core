@@ -185,9 +185,9 @@ server {
   here comes from loopback too. A connection has ten seconds to say its first byte and finish its handshake.
 - **The key is the machine.** Whoever has `node-identity.json` can answer as this machine, and a cloned disk answers as the
   original. A backup restored brings back the devices that were paired when it was made, removed ones included. There is
-  no rotation: to replace the key, stop the core, delete that file and pair every device again.
-- **Devices paired before the port was encrypted** gave their tokens in clear, so the first start that encrypts removes every
-  device paired by code, once; this machine's own app stays. Pair them again.
+  no rotation: to replace the key, stop the core, delete that file and start it again. A core that starts with a new key
+  removes every device paired by code, and their tokens stop working; this machine's own app stays. Pair them again.
+- **Devices paired before the port was encrypted** are removed the same way, once, at the first start that encrypts.
 - **Proxies are trusted.** A reverse proxy between a device and this machine terminates TLS on both sides: it sees the pairing
   secret redeemed through it, device tokens and all the traffic, including what you say as text and the agent's
   replies. The signed identity encrypts nothing, and it proves less than which machine answered: only that whatever

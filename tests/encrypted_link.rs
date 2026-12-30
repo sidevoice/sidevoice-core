@@ -3,6 +3,7 @@
 
 mod support;
 
+use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::sync::{Arc, Mutex};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
@@ -63,7 +64,14 @@ impl ServerCertVerifier for Shown {
 }
 
 /// One request over TLS: the fingerprint of the key that signed the handshake, the status and the body.
-async fn ask(port: u16, method: &str, path: &str, body: &Value) -> (String, u16, Value) {
+async fn ask(
+    at: impl Into<IpAddr>,
+    port: u16,
+    method: &str,
+    path: &str,
+    body: &Value,
+) -> (String, u16, Value) {
+    let at = at.into();
     let shown = Arc::new(Shown::default());
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let config = ClientConfig::builder_with_provider(provider)
@@ -72,17 +80,15 @@ async fn ask(port: u16, method: &str, path: &str, body: &Value) -> (String, u16,
         .dangerous()
         .with_custom_certificate_verifier(shown.clone())
         .with_no_client_auth();
-    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
-        .await
-        .unwrap();
-    let name = ServerName::try_from("127.0.0.1").unwrap();
+    let tcp = tokio::net::TcpStream::connect((at, port)).await.unwrap();
+    let name = ServerName::from(at);
     let mut tls = tokio_rustls::TlsConnector::from(Arc::new(config))
         .connect(name, tcp)
         .await
         .unwrap();
     let body = body.to_string();
     let request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "{method} {path} HTTP/1.1\r\nHost: {at}:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     tls.write_all(request.as_bytes()).await.unwrap();
@@ -102,21 +108,68 @@ async fn a_device_pairs_over_tls_with_the_machine_its_code_names() {
     let mut link = Rpc::hello(&core).await;
     let code = link.call("device.pairing_code", json!({})).await;
     let payload = &code["payload"];
-    let (shown, status, said) = ask(core.port, "GET", "/api/rendezvous", &Value::Null).await;
+    let (shown, status, said) = ask(
+        Ipv4Addr::LOCALHOST,
+        core.port,
+        "GET",
+        "/api/rendezvous",
+        &Value::Null,
+    )
+    .await;
     assert_eq!(status, 200, "{said}");
     assert_eq!(payload["fp"], json!(shown));
     assert_eq!(said["fingerprint"], json!(shown));
 
     let redeem = json!({"secret": payload["secret"], "name": "phone"});
-    let (_, status, paired) = ask(core.port, "POST", "/api/device/pair", &redeem).await;
+    let (_, status, paired) = ask(
+        Ipv4Addr::LOCALHOST,
+        core.port,
+        "POST",
+        "/api/device/pair",
+        &redeem,
+    )
+    .await;
     assert_eq!(status, 200, "{paired}");
     // Whoever comes second is told that somebody was first.
-    let (_, status, second) = ask(core.port, "POST", "/api/device/pair", &redeem).await;
+    let (_, status, second) = ask(
+        Ipv4Addr::LOCALHOST,
+        core.port,
+        "POST",
+        "/api/device/pair",
+        &redeem,
+    )
+    .await;
     assert_eq!(
         (status, &second["error"]),
         (403, &json!("device.secret_used"))
     );
     let never = json!({"secret": "never-issued", "name": "phone"});
-    let (_, status, unknown) = ask(core.port, "POST", "/api/device/pair", &never).await;
+    let (_, status, unknown) = ask(
+        Ipv4Addr::LOCALHOST,
+        core.port,
+        "POST",
+        "/api/device/pair",
+        &never,
+    )
+    .await;
     assert_eq!((status, unknown.get("error")), (403, None));
+}
+
+/// This computer's own address on its network. Nothing is sent: connecting a UDP socket only picks the way out.
+fn own_address() -> IpAddr {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+    socket.connect(("192.0.2.1", 9)).expect("a network");
+    socket.local_addr().unwrap().ip()
+}
+
+#[tokio::test]
+async fn it_starts_on_a_specific_address() {
+    let root = private_tempdir();
+    let at = own_address();
+    let core = Launch::new(root.path().join("core"))
+        .arg("--host")
+        .arg(at.to_string())
+        .start();
+    let (_, status, said) = ask(at, core.port, "GET", "/api/rendezvous", &Value::Null).await;
+    assert_eq!(status, 200, "{said}");
 }
