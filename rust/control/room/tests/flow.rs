@@ -2157,9 +2157,11 @@ fn t16_push_pull_notice_parity_matrix() {
 
 #[test]
 fn review_bounded_epoch_contexts_and_deferred_empty_obligations() {
-    let c = Case::new(true);
+    let mut c = Case::new(true);
     for n in 0..2047 {
         c.room.select(&c.sid, &format!("context-{n}")).unwrap();
+        // The page reads what each focus tells it.
+        while c.events.try_recv().is_ok() {}
     }
     assert_eq!(
         c.room.inner.lock().unwrap().conversations.context_count(),

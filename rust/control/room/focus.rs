@@ -90,7 +90,8 @@ impl Inner {
             }
         }
     }
-    /// A call landing on a conversation mid-turn is told what its harness last said.
+    /// A call landing on a conversation mid-turn is told what its harness last said; and that it does not work when nobody
+    /// reaches it: the call may have left it at work, and was not on it when that ended.
     fn report_working(&self, sid: &str) {
         let Some(browser) = self.browsers.get(sid) else {
             return;
@@ -98,7 +99,12 @@ impl Inner {
         let Some(thread) = browser.bound_target().map(|target| target.thread.as_str()) else {
             return;
         };
-        if let Some(working) = self.bindings.working(thread) {
+        let working = if self.bindings.reachable(thread) {
+            self.bindings.working(thread)
+        } else {
+            Some(false)
+        };
+        if let Some(working) = working {
             browser.notify(
                 json!({"type":"voice-conversation","data":{"thread_id":thread,"working":working}}),
             );

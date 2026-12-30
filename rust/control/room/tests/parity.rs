@@ -128,6 +128,7 @@ fn an_agent_that_leaves_voice_while_it_works_ends_the_work_for_its_calls() {
     let (_other, mut elsewhere) = browser(&room, "u");
     room.working("connector", &json!({"binding_id":bid,"working":true}));
     drain(&mut events);
+    drain(&mut elsewhere);
     room.unregister_with_thread("connector", &bid, "t", true)
         .unwrap();
     let ended = [json!({"thread_id":"t","working":false})];
@@ -135,6 +136,36 @@ fn an_agent_that_leaves_voice_while_it_works_ends_the_work_for_its_calls() {
     assert!(works(&mut elsewhere).is_empty());
     // Closed again, or closed when it was not working: there is nothing to end.
     room.unregister("connector", &bid);
+    assert!(works(&mut events).is_empty());
+}
+
+#[test]
+fn a_conversation_closed_from_the_room_while_its_agent_works_ends_the_work_for_its_calls() {
+    let (_directory, room, bid) = parity_room("t");
+    let (_sid, mut events) = browser(&room, "t");
+    room.working("connector", &json!({"binding_id":bid,"working":true}));
+    drain(&mut events);
+    room.close_channel("t").unwrap();
+    let ended = [json!({"thread_id":"t","working":false})];
+    assert_eq!(works(&mut events), ended);
+}
+
+#[test]
+fn a_call_back_on_a_conversation_whose_agent_left_meanwhile_is_told_it_does_not_work() {
+    let (_directory, room, bid) = parity_room("t");
+    let (sid, mut events) = browser(&room, "t");
+    room.working("connector", &json!({"binding_id":bid,"working":true}));
+    room.select(&sid, "u").unwrap();
+    room.unregister_with_thread("connector", &bid, "t", true)
+        .unwrap();
+    drain(&mut events);
+    room.select(&sid, "t").unwrap();
+    let idle = [json!({"thread_id":"t","working":false})];
+    assert_eq!(works(&mut events), idle);
+    // One that is reached and whose harness has said nothing yet is not known to be idle.
+    room.register("connector", &json!({"thread":"v","harness":"codex"}))
+        .unwrap();
+    room.select(&sid, "v").unwrap();
     assert!(works(&mut events).is_empty());
 }
 
