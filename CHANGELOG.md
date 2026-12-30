@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.22.1](https://github.com/sidevoice/sidevoice-core/compare/v0.22.0...v0.22.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* **room:** end an agent's work for its calls when its last binding goes ([#287](https://github.com/sidevoice/sidevoice-core/issues/287)) ([7af957a](https://github.com/sidevoice/sidevoice-core/commit/7af957a6314a662f4fe657357b4c87ad1de0f1e7))
+
 ## [0.22.0](https://github.com/sidevoice/sidevoice-core/compare/v0.21.1...v0.22.0) (2026-12-19)
 
 
