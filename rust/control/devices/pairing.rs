@@ -12,6 +12,8 @@ const MAX_PENDING: usize = 5;
 #[derive(Default)]
 pub(super) struct PairingSecrets {
     pending: VecDeque<(String, i64)>,
+    /// The secrets that paired a device, until they would have expired.
+    used: VecDeque<(String, i64)>,
 }
 
 impl PairingSecrets {
@@ -19,6 +21,7 @@ impl PairingSecrets {
     pub(super) fn issue(&mut self) -> (SecretString, i64) {
         let at = now();
         self.pending.retain(|(_, expires)| *expires >= at);
+        self.used.retain(|(_, expires)| *expires >= at);
         let value = SecretString::from(secret(16));
         let expires = at + PAIRING_TTL_SECONDS;
         #[allow(
@@ -35,15 +38,32 @@ impl PairingSecrets {
 
     /// Consume `value` if it is pending; it pairs only if it has not expired.
     pub(super) fn redeem(&mut self, value: &SecretString) -> bool {
-        #[allow(
-            clippy::disallowed_methods,
-            reason = "compared by hash, as it was stored"
-        )]
-        let hashed = digest(value.expose_secret());
+        let hashed = hashed(value);
         let Some(index) = self.pending.iter().position(|(hash, _)| hash == &hashed) else {
             return false;
         };
-        let (_, expires) = self.pending.remove(index).expect("position exists");
-        expires >= now()
+        let (hash, expires) = self.pending.remove(index).expect("position exists");
+        let valid = expires >= now();
+        if valid {
+            self.used.push_back((hash, expires));
+        }
+        valid
     }
+
+    /// Whether `value` paired a device already and is still in date.
+    pub(super) fn was_used(&self, value: &SecretString) -> bool {
+        let hashed = hashed(value);
+        let at = now();
+        self.used
+            .iter()
+            .any(|(hash, expires)| hash == &hashed && *expires >= at)
+    }
+}
+
+#[allow(
+    clippy::disallowed_methods,
+    reason = "compared by hash, as it was stored"
+)]
+fn hashed(value: &SecretString) -> String {
+    digest(value.expose_secret())
 }

@@ -12,7 +12,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use super::failure::StartFailure;
-use super::limited_listener::LimitedListener;
+use super::network_listener::NetworkListener;
 use crate::platform::ipc::{self, Channel, Channels, Endpoint};
 use crate::server::{self, AppState};
 
@@ -30,7 +30,12 @@ pub(super) struct Servers {
 }
 
 impl Servers {
-    pub(super) fn spawn(tcp: TcpListener, local: ipc::Listener, state: Arc<AppState>) -> Self {
+    pub(super) fn spawn(
+        tcp: TcpListener,
+        tls: Arc<rustls::ServerConfig>,
+        local: ipc::Listener,
+        state: Arc<AppState>,
+    ) -> Self {
         let (stopping, receiver) = watch::channel(false);
         let tcp_app = server::router(state.clone(), false);
         let local_app = server::router(state, true);
@@ -38,7 +43,7 @@ impl Servers {
         let tcp = tokio::spawn(async move {
             // TapIo preserves Axum's SocketAddr connect-info adapter for this custom listener.
             axum::serve(
-                LimitedListener::new(tcp).tap_io(|_| {}),
+                NetworkListener::new(tcp, tls).tap_io(|_| {}),
                 tcp_app.into_make_service_with_connect_info::<SocketAddr>(),
             )
             .with_graceful_shutdown(wait_stop(tcp_receiver))
@@ -63,9 +68,15 @@ impl Servers {
         endpoint: &Endpoint,
     ) -> Result<(), StartFailure> {
         let probe_address = loopback_for(tcp_address);
+        // Bound to one address of a network, the port refuses the plain request of this probe: an answer all the same.
+        let answer = if probe_address.ip().to_canonical().is_loopback() {
+            b"200"
+        } else {
+            b"403"
+        };
         await_serving(&self.tcp, || async move {
             match tokio::time::timeout(PROBE_TIMEOUT, TcpStream::connect(probe_address)).await {
-                Ok(Ok(stream)) => probe_http(stream, "/api/rendezvous").await,
+                Ok(Ok(stream)) => probe_http(stream, "/api/rendezvous", answer).await,
                 _ => false,
             }
         })
@@ -73,7 +84,7 @@ impl Servers {
         await_serving(&self.local, || async move {
             // Bounded where Windows waits for a busy pipe too, so no probe leaves a blocking thread behind.
             match Channels::connect_within(endpoint, PROBE_TIMEOUT).await {
-                Ok(stream) => probe_http(stream, "/api/local/health").await,
+                Ok(stream) => probe_http(stream, "/api/local/health", b"200").await,
                 Err(_) => false,
             }
         })
@@ -144,13 +155,18 @@ pub(super) fn loopback_for(address: SocketAddr) -> SocketAddr {
     SocketAddr::new(ip, address.port())
 }
 
-async fn probe_http<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S, path: &str) -> bool {
+/// Whether `path` is answered with `status`.
+async fn probe_http<S: AsyncRead + AsyncWrite + Unpin>(
+    mut stream: S,
+    path: &str,
+    status: &[u8; 3],
+) -> bool {
     let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
     tokio::time::timeout(PROBE_TIMEOUT, async {
         stream.write_all(request.as_bytes()).await?;
-        let mut status = [0u8; 12];
-        stream.read_exact(&mut status).await?;
-        Ok::<_, io::Error>(&status == b"HTTP/1.1 200")
+        let mut head = [0u8; 12];
+        stream.read_exact(&mut head).await?;
+        Ok::<_, io::Error>(head.starts_with(b"HTTP/1.1 ") && head.ends_with(status))
     })
     .await
     .is_ok_and(|result| result.unwrap_or(false))

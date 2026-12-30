@@ -7,16 +7,21 @@ use secrecy::{ExposeSecret, SecretString};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
+use super::name::given_name;
 use super::pairing::{PairingSecrets, PAIRING_TTL_SECONDS};
 use super::{digest, now, secret, NodeIdentity};
 use crate::storage::PrivateDir;
 
 const DEVICES_FILE: &str = "devices.json";
+/// In the file: the fingerprint of the machine's key, which every device paired by code in it checks.
+const FINGERPRINT: &str = "fp";
 /// How many removed devices are remembered, oldest forgotten first.
 const TOMBSTONES: usize = 64;
 
 pub struct DeviceRegistry {
     dir: PrivateDir,
+    /// The key the devices were paired with, this machine's.
+    fingerprint: String,
     devices: Map<String, Value>,
     /// Token hashes of removed devices, oldest first: what tells a removed device from one never paired.
     removed: Vec<String>,
@@ -26,7 +31,11 @@ pub struct DeviceRegistry {
 impl DeviceRegistry {
     /// Load the saved devices, ignoring a file that does not parse and any row without a valid token hash; one that
     /// cannot be trusted (a link, open to others) is refused, never read or replaced.
-    pub fn load(dir: PrivateDir) -> io::Result<Self> {
+    ///
+    /// `fingerprint` is the machine's key now. A device paired by code under another key could not reach this machine any
+    /// more, and its token goes with that key: it is removed. So are the ones of a file from before it named the key,
+    /// once. This machine's own app stays: it comes by the local channel.
+    pub fn load(dir: PrivateDir, fingerprint: &str) -> io::Result<Self> {
         let saved = match dir.read_json(DEVICES_FILE) {
             Err(error) if error.kind() == io::ErrorKind::InvalidData => None,
             read => read?,
@@ -42,6 +51,10 @@ impl DeviceRegistry {
                     .collect()
             })
             .unwrap_or_default();
+        let same_key = saved
+            .as_ref()
+            .and_then(|v| v.get(FINGERPRINT).and_then(Value::as_str))
+            == Some(fingerprint);
         let devices = saved
             .and_then(|v| v.get("devices").and_then(Value::as_object).cloned())
             .unwrap_or_default()
@@ -53,12 +66,24 @@ impl DeviceRegistry {
                     .is_some_and(|hash| hash.len() == 64)
             })
             .collect();
-        Ok(Self {
+        let mut registry = Self {
             dir,
+            fingerprint: fingerprint.to_owned(),
             devices,
             removed,
             secrets: PairingSecrets::default(),
-        })
+        };
+        if !same_key {
+            let paired = registry.ids(|kind| kind != Some("local"));
+            if !paired.is_empty() {
+                registry.remove(&paired)?;
+                tracing::info!(
+                    count = paired.len(),
+                    "devices paired by code before connections were encrypted, or with another key of this machine, are removed; pair them again"
+                );
+            }
+        }
+        Ok(registry)
     }
 
     pub fn issue_code(
@@ -77,6 +102,11 @@ impl DeviceRegistry {
             "secret": secret.expose_secret(), "exp": expires});
         let encoded = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&payload).expect("JSON object"));
         json!({"code": format!("SV1.{encoded}"), "payload": payload, "expires_in": PAIRING_TTL_SECONDS})
+    }
+
+    /// Whether `value` is the secret of a code that already paired a device and has not expired: somebody used it first.
+    pub fn was_used(&self, value: &SecretString) -> bool {
+        self.secrets.was_used(value)
     }
 
     /// Enrol a device for a pending, unexpired pairing secret; `None` if it is not one.
@@ -211,7 +241,7 @@ impl DeviceRegistry {
         )]
         next.insert(
             id.clone(),
-            json!({"token_hash": digest(token.expose_secret()), "name": clean_name(name),
+            json!({"token_hash": digest(token.expose_secret()), "name": name.and_then(given_name),
             "kind": kind, "created": at, "last_seen": at}),
         );
         self.save(next, tombstones)?;
@@ -219,9 +249,13 @@ impl DeviceRegistry {
     }
 
     fn local_ids(&self) -> Vec<String> {
+        self.ids(|kind| kind == Some("local"))
+    }
+
+    fn ids(&self, of: impl Fn(Option<&str>) -> bool) -> Vec<String> {
         self.devices
             .iter()
-            .filter(|(_, row)| row.get("kind").and_then(Value::as_str) == Some("local"))
+            .filter(|(_, row)| of(row.get("kind").and_then(Value::as_str)))
             .map(|(id, _)| id.clone())
             .collect()
     }
@@ -249,17 +283,12 @@ impl DeviceRegistry {
 
     /// Persist first; memory changes only once the file is written.
     fn save(&mut self, next: Map<String, Value>, removed: Vec<String>) -> io::Result<()> {
-        self.dir
-            .write_json(DEVICES_FILE, &json!({"devices": next, "removed": removed}))?;
+        self.dir.write_json(
+            DEVICES_FILE,
+            &json!({"devices": next, "removed": removed, FINGERPRINT: self.fingerprint}),
+        )?;
         self.devices = next;
         self.removed = removed;
         Ok(())
     }
-}
-
-/// Collapse whitespace and keep at most 100 characters; an empty name is no name.
-fn clean_name(name: Option<&str>) -> Option<String> {
-    name.map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
-        .filter(|text| !text.is_empty())
-        .map(|text| text.chars().take(100).collect::<String>())
 }

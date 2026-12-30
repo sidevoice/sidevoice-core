@@ -1,4 +1,5 @@
-//! Direct private addresses a device may use when this Core actually listens on the network.
+//! Direct private addresses a device may use when this Core actually listens on the network: `https`, answered with the
+//! node's own key (`runtime::tls`). Loopback alone is plain `http`.
 
 use std::net::IpAddr;
 
@@ -36,8 +37,8 @@ fn code_urls_from(
             continue;
         }
         let url = match ip {
-            IpAddr::V4(ip) => format!("http://{ip}:{port}"),
-            IpAddr::V6(ip) => format!("http://[{ip}]:{port}"),
+            IpAddr::V4(ip) => format!("https://{ip}:{port}"),
+            IpAddr::V6(ip) => format!("https://[{ip}]:{port}"),
         };
         if !urls.contains(&url) {
             urls.push(url);
@@ -86,8 +87,8 @@ mod tests {
             }),
             [
                 "http://127.0.0.1:10829",
-                "http://192.168.1.7:10829",
-                "http://10.0.0.2:10829"
+                "https://192.168.1.7:10829",
+                "https://10.0.0.2:10829"
             ]
         );
         assert_eq!(
@@ -110,7 +111,7 @@ mod tests {
                 ["192.168.1.7".parse().unwrap()],
                 |_| true
             ),
-            ["http://127.0.0.1:9000", "http://192.168.1.7:9000"]
+            ["http://127.0.0.1:9000", "https://192.168.1.7:9000"]
         );
         assert_eq!(
             code_urls_from(
@@ -119,7 +120,7 @@ mod tests {
                 ["fc00::1".parse().unwrap()],
                 |_| true
             ),
-            ["http://127.0.0.1:10829", "http://[fc00::1]:10829"]
+            ["http://127.0.0.1:10829", "https://[fc00::1]:10829"]
         );
         assert_eq!(
             code_urls_from(

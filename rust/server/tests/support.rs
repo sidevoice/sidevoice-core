@@ -18,7 +18,7 @@ pub(in crate::server) fn private_dir() -> (TempDir, PrivateDir) {
 
 pub(in crate::server) fn app_state(dir: &PrivateDir, room: Arc<Room>, host: &str) -> Arc<AppState> {
     let identity = NodeIdentity::load_or_create(dir).unwrap();
-    let registry = DeviceRegistry::load(dir.clone()).unwrap();
+    let registry = DeviceRegistry::load(dir.clone(), &identity.fingerprint).unwrap();
     Arc::new(AppState::new(
         dir.clone(),
         identity,

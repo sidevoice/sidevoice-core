@@ -46,7 +46,13 @@ fn safe_urls_are_https_or_loopback_http() {
     ] {
         assert!(safe_url(url), "{url}");
     }
-    for url in ["ftp://localhost", "not a url", "file:///tmp"] {
+    for url in [
+        "ftp://localhost",
+        "not a url",
+        "file:///tmp",
+        "http://192.168.1.7:10829",
+        "http://core.svc.cluster.local",
+    ] {
         assert!(!safe_url(url), "{url}");
     }
 }

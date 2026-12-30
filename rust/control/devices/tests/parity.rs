@@ -16,6 +16,7 @@ use std::io::Write;
 use uuid::Uuid;
 
 use super::super::{digest, now, valid_nonce, DeviceRegistry, NodeIdentity};
+use super::KEY;
 use crate::platform::fs::{Create, Files, Fs};
 use crate::storage::PrivateDir;
 
@@ -144,7 +145,7 @@ fn a_nonce_is_url_safe_base64_of_sixteen_to_sixty_four_bytes() {
 fn a_code_is_the_payload_it_carries() {
     let (_root, dir) = private_dir();
     let identity = NodeIdentity::load_or_create(&dir).unwrap();
-    let mut registry = DeviceRegistry::load(dir.clone()).unwrap();
+    let mut registry = DeviceRegistry::load(dir.clone(), KEY).unwrap();
     let urls = vec!["http://127.0.0.1:10829".to_owned()];
     let issued = registry.issue_code(&identity, Some("laptop"), &urls);
     let code = issued["code"].as_str().unwrap();
@@ -180,7 +181,7 @@ fn a_code_is_the_payload_it_carries() {
 fn only_a_handful_of_codes_are_outstanding_and_each_is_one_time() {
     let (_root, dir) = private_dir();
     let identity = NodeIdentity::load_or_create(&dir).unwrap();
-    let mut registry = DeviceRegistry::load(dir).unwrap();
+    let mut registry = DeviceRegistry::load(dir, KEY).unwrap();
     let issued: Vec<SecretString> = (0..6).map(|_| issue(&mut registry, &identity)).collect();
     assert!(
         registry.redeem(&issued[0], Some("x")).unwrap().is_none(),
@@ -201,7 +202,7 @@ fn only_a_handful_of_codes_are_outstanding_and_each_is_one_time() {
 fn a_code_is_redeemed_once_and_only_its_hash_is_kept() {
     let (_root, dir) = private_dir();
     let identity = NodeIdentity::load_or_create(&dir).unwrap();
-    let mut registry = DeviceRegistry::load(dir.clone()).unwrap();
+    let mut registry = DeviceRegistry::load(dir.clone(), KEY).unwrap();
     let secret = issue(&mut registry, &identity);
     let (device_id, token) = registry
         .redeem(&secret, Some("  Mi   portátil "))
@@ -218,7 +219,7 @@ fn a_code_is_redeemed_once_and_only_its_hash_is_kept() {
     assert_eq!(entry["token_hash"], digest(&token));
     assert_eq!(entry["name"], "Mi portátil");
     assert_eq!(entry["kind"], "code");
-    let reloaded = DeviceRegistry::load(dir).unwrap().authenticate(&token);
+    let reloaded = DeviceRegistry::load(dir, KEY).unwrap().authenticate(&token);
     assert_eq!(
         reloaded.as_deref(),
         Some(device_id.as_str()),
@@ -231,9 +232,87 @@ fn saved_device(dir: &PrivateDir, token: &str, last_seen: i64) {
     dir.write_json(
         "devices.json",
         &json!({"devices": {"phone": {"token_hash": digest(token), "name": "phone",
-            "kind": "code", "created": last_seen, "last_seen": last_seen}}}),
+            "kind": "code", "created": last_seen, "last_seen": last_seen}}, "fp": KEY}),
     )
     .unwrap();
+}
+
+#[test]
+fn a_device_paired_by_code_before_connections_were_encrypted_is_removed_once() {
+    let (_root, dir) = private_dir();
+    let row = |token: &str, kind: &str| {
+        json!({"token_hash": digest(token), "name": kind, "kind": kind,
+            "created": now(), "last_seen": now()})
+    };
+    dir.write_json(
+        "devices.json",
+        &json!({"devices": {"phone": row("overheard", "code"), "app": row("own", "local")}, "removed": []}),
+    )
+    .unwrap();
+    let mut registry = DeviceRegistry::load(dir.clone(), KEY).unwrap();
+    assert_eq!(registry.authenticate("overheard"), None);
+    assert!(
+        registry.was_removed("overheard"),
+        "the device is told to pair again"
+    );
+    assert_eq!(registry.authenticate("own").as_deref(), Some("app"));
+    // Written at once, so that no later start sees the old token as good; and a device paired from now on stays.
+    let identity = NodeIdentity::load_or_create(&dir).unwrap();
+    let mut registry = DeviceRegistry::load(dir.clone(), KEY).unwrap();
+    assert_eq!(registry.authenticate("overheard"), None);
+    let secret = issue(&mut registry, &identity);
+    let (id, token) = registry.redeem(&secret, Some("phone")).unwrap().unwrap();
+    let mut registry = DeviceRegistry::load(dir, KEY).unwrap();
+    assert_eq!(registry.authenticate(token.expose_secret()), Some(id));
+}
+
+#[test]
+fn a_new_machine_key_removes_the_devices_paired_with_the_one_before() {
+    let (_root, dir) = private_dir();
+    let start = || {
+        let identity = NodeIdentity::load_or_create(&dir).unwrap();
+        let registry = DeviceRegistry::load(dir.clone(), &identity.fingerprint).unwrap();
+        (identity, registry)
+    };
+    let (identity, mut registry) = start();
+    let secret = issue(&mut registry, &identity);
+    let (_, phone) = registry.redeem(&secret, Some("phone")).unwrap().unwrap();
+    let (app, own, _) = registry.pair_local(Some("app")).unwrap();
+    let (_, mut registry) = start();
+    assert!(registry.authenticate(phone.expose_secret()).is_some());
+
+    dir.remove("node-identity.json").unwrap();
+    let (_, mut registry) = start();
+    assert_eq!(registry.authenticate(phone.expose_secret()), None);
+    assert!(registry.was_removed(phone.expose_secret()));
+    assert_eq!(registry.authenticate(own.expose_secret()), Some(app));
+}
+
+#[test]
+fn a_device_names_itself_by_the_rules_of_a_rename() {
+    let (_root, dir) = private_dir();
+    let mut registry = DeviceRegistry::load(dir, KEY).unwrap();
+    let mut called = |name: &str| {
+        let (id, _, _) = registry.pair_local(Some(name)).unwrap();
+        registry.listing(&id)["devices"][0]["name"].clone()
+    };
+    assert_eq!(called("  Ana's \n phone "), "Ana's phone");
+    assert_eq!(called(&"x".repeat(90)), "x".repeat(60));
+    for refused in ["Phone \u{202E}enohp", "Phone\u{7}", "\u{200B}", " "] {
+        assert_eq!(called(refused), Value::Null, "{refused:?}");
+    }
+}
+
+#[test]
+fn a_used_code_is_told_from_one_that_never_was() {
+    let (_root, dir) = private_dir();
+    let identity = NodeIdentity::load_or_create(&dir).unwrap();
+    let mut registry = DeviceRegistry::load(dir, KEY).unwrap();
+    let secret = issue(&mut registry, &identity);
+    assert!(!registry.was_used(&secret), "nobody used it yet");
+    registry.redeem(&secret, None).unwrap().unwrap();
+    assert!(registry.was_used(&secret));
+    assert!(!registry.was_used(&SecretString::from("another")));
 }
 
 #[test]
@@ -242,7 +321,7 @@ fn last_seen_moves_at_most_once_a_minute() {
     let recent = now() - 30;
     saved_device(&dir, "phone-token", recent);
     let written = std::fs::read(dir.path().join("devices.json")).unwrap();
-    let mut registry = DeviceRegistry::load(dir.clone()).unwrap();
+    let mut registry = DeviceRegistry::load(dir.clone(), KEY).unwrap();
     assert_eq!(
         registry.authenticate("phone-token").as_deref(),
         Some("phone")
@@ -256,7 +335,7 @@ fn last_seen_moves_at_most_once_a_minute() {
 
     let stale = now() - 61;
     saved_device(&dir, "phone-token", stale);
-    let mut registry = DeviceRegistry::load(dir.clone()).unwrap();
+    let mut registry = DeviceRegistry::load(dir.clone(), KEY).unwrap();
     registry.authenticate("phone-token").unwrap();
     let seen = dir.read_json("devices.json").unwrap().unwrap()["devices"]["phone"]["last_seen"]
         .as_i64()
@@ -269,7 +348,7 @@ fn last_seen_moves_at_most_once_a_minute() {
 fn pairing_the_app_again_replaces_only_the_local_device() {
     let (_root, dir) = private_dir();
     let identity = NodeIdentity::load_or_create(&dir).unwrap();
-    let mut registry = DeviceRegistry::load(dir.clone()).unwrap();
+    let mut registry = DeviceRegistry::load(dir.clone(), KEY).unwrap();
     let secret = issue(&mut registry, &identity);
     let (phone, phone_token) = registry.redeem(&secret, Some("Móvil")).unwrap().unwrap();
     let (phone_token, first_token) = (phone_token.expose_secret().to_owned(), String::new());
@@ -317,6 +396,6 @@ fn a_registry_entry_without_a_proper_hash_is_dropped_on_load() {
         &json!({"devices": {"bad": {"token_hash": "short"}, "none": {}}}),
     )
     .unwrap();
-    let registry = DeviceRegistry::load(dir).unwrap();
+    let registry = DeviceRegistry::load(dir, KEY).unwrap();
     assert_eq!(registry.listing("")["devices"], json!([]));
 }
