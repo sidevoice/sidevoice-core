@@ -79,7 +79,7 @@ impl DeviceRegistry {
                 registry.remove(&paired)?;
                 tracing::info!(
                     count = paired.len(),
-                    "devices paired by code with another key of this machine are removed; pair them again"
+                    "devices paired by code before connections were encrypted, or with another key of this machine, are removed; pair them again"
                 );
             }
         }
