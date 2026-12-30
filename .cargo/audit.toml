@@ -1,0 +1,18 @@
+# Read by `cargo audit` (`cargo xtask audit`, .github/workflows/audit.yml).
+#
+# Each entry was already in the lock files when the check was added (2026-12-30). It is listed so that the check
+# reports what is new; each is left to a dependency update of its own, which removes it from here.
+[advisories]
+ignore = [
+    # crypto-bigint 0.5.5: fixed in >=0.7.6; to be updated on its own.
+    "RUSTSEC-2026-0387",
+    # serde_json 1.0.151: fixed in >=1.0.156; to be updated on its own.
+    "RUSTSEC-2026-0659",
+    # serde_json 1.0.151: fixed in >=1.0.157; to be updated on its own.
+    "RUSTSEC-2026-0649",
+    "RUSTSEC-2026-0650",
+    # url 2.5.8: fixed in >=2.5.9; to be updated on its own.
+    "RUSTSEC-2026-0592",
+    # webpki-root-certs 1.0.9: fixed in >=1.0.10; to be updated on its own.
+    "RUSTSEC-2026-0383",
+]
